@@ -56,7 +56,16 @@
           "width": 0.0
         }
       ],
-      "drc_exclusions": [],
+      "drc_exclusions": [
+        "courtyards_overlap|110650001|106949999|81103f89-fbec-4c78-8c7e-9bf76597b9d3|8cbc9854-60c1-416a-9b1d-d93afdd7bc2e",
+        "courtyards_overlap|112350001|103650001|07c13ff5-d215-41a9-8d1f-42238bd9d44d|8cbc9854-60c1-416a-9b1d-d93afdd7bc2e",
+        "courtyards_overlap|180950001|90072689|be7f5c8d-7cff-42c9-aa57-219068db3085|208cc9da-2019-4396-8363-732d267cdbfb",
+        "lib_footprint_mismatch|112281250|105499999|8cbc9854-60c1-416a-9b1d-d93afdd7bc2e|00000000-0000-0000-0000-000000000000",
+        "lib_footprint_mismatch|123975893|95168750|2edb3a13-82c0-4253-8c4a-c2fd963bcfc1|00000000-0000-0000-0000-000000000000",
+        "lib_footprint_mismatch|124000000|84956250|6deae90a-de37-49f9-abf1-037f4f87ba9c|00000000-0000-0000-0000-000000000000",
+        "lib_footprint_mismatch|135700000|90118750|bfdd81ca-3ebc-4a9f-9224-6a2d4ac1b5f9|00000000-0000-0000-0000-000000000000",
+        "text_height|111500000|105500000|c09af16d-dc5a-42d4-927b-28c985a8335d|00000000-0000-0000-0000-000000000000"
+      ],
       "meta": {
         "filename": "board_design_settings.json",
         "version": 2
@@ -93,11 +102,11 @@
         "padstack": "error",
         "pth_inside_courtyard": "ignore",
         "shorting_items": "error",
-        "silk_edge_clearance": "warning",
+        "silk_edge_clearance": "ignore",
         "silk_over_copper": "ignore",
         "silk_overlap": "ignore",
         "skew_out_of_range": "error",
-        "solder_mask_bridge": "error",
+        "solder_mask_bridge": "ignore",
         "starved_thermal": "error",
         "text_height": "warning",
         "text_thickness": "warning",
@@ -124,7 +133,7 @@
         "min_hole_to_hole": 0.3,
         "min_microvia_diameter": 0.19999999999999998,
         "min_microvia_drill": 0.09999999999999999,
-        "min_resolved_spokes": 2,
+        "min_resolved_spokes": 0,
         "min_silk_clearance": 0.0,
         "min_text_height": 0.7999999999999999,
         "min_text_thickness": 0.08,
@@ -178,10 +187,10 @@
       "track_widths": [
         0.0,
         0.2,
+        0.35,
         0.5,
-        1.0,
-        2.0,
-        3.0
+        0.75,
+        1.0
       ],
       "via_dimensions": [
         {
@@ -503,6 +512,14 @@
       {
         "netclass": "power",
         "pattern": "GND"
+      },
+      {
+        "netclass": "power",
+        "pattern": "+5VA"
+      },
+      {
+        "netclass": "power",
+        "pattern": "+12V"
       }
     ]
   },
