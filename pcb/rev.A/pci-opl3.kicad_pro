@@ -57,12 +57,14 @@
         }
       ],
       "drc_exclusions": [
+        "courtyards_overlap|106825001|96897501|6d38d9c4-21ee-4678-8c31-1157fe91fbf4|bccf157d-fe54-4833-9137-427c6156d430",
         "courtyards_overlap|110650001|106949999|81103f89-fbec-4c78-8c7e-9bf76597b9d3|8cbc9854-60c1-416a-9b1d-d93afdd7bc2e",
         "courtyards_overlap|112350001|103650001|07c13ff5-d215-41a9-8d1f-42238bd9d44d|8cbc9854-60c1-416a-9b1d-d93afdd7bc2e",
-        "courtyards_overlap|180950001|90072689|be7f5c8d-7cff-42c9-aa57-219068db3085|208cc9da-2019-4396-8363-732d267cdbfb",
+        "lib_footprint_issues|136175000|92800000|8c67d6d1-3731-49d2-b4fa-1a6cf9bcffff|00000000-0000-0000-0000-000000000000",
         "lib_footprint_mismatch|112281250|105499999|8cbc9854-60c1-416a-9b1d-d93afdd7bc2e|00000000-0000-0000-0000-000000000000",
-        "lib_footprint_mismatch|123975893|95168750|2edb3a13-82c0-4253-8c4a-c2fd963bcfc1|00000000-0000-0000-0000-000000000000",
         "lib_footprint_mismatch|124000000|84956250|6deae90a-de37-49f9-abf1-037f4f87ba9c|00000000-0000-0000-0000-000000000000",
+        "lib_footprint_mismatch|124000000|93518750|2edb3a13-82c0-4253-8c4a-c2fd963bcfc1|00000000-0000-0000-0000-000000000000",
+        "lib_footprint_mismatch|124000000|94200000|2edb3a13-82c0-4253-8c4a-c2fd963bcfc1|00000000-0000-0000-0000-000000000000",
         "lib_footprint_mismatch|135700000|90118750|bfdd81ca-3ebc-4a9f-9224-6a2d4ac1b5f9|00000000-0000-0000-0000-000000000000",
         "text_height|111500000|105500000|c09af16d-dc5a-42d4-927b-28c985a8335d|00000000-0000-0000-0000-000000000000"
       ],
@@ -217,9 +219,7 @@
     "equivalence_files": []
   },
   "erc": {
-    "erc_exclusions": [
-      "multiple_net_names|2692400|685800|5b1aeff0-a6d8-41d1-ba43-c48dea1beaf1|13e84084-4475-45b5-b43b-45e59609fd66|||"
-    ],
+    "erc_exclusions": [],
     "meta": {
       "version": 0
     },
