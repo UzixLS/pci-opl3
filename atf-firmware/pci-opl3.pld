@@ -1,0 +1,21 @@
+GAL16V8
+PCI-OPL3
+A3 A2 A1 A4 A5 A6 A7 A8 A9 GND
+PORT240 NC NC NC NC NC LED FMCS NC VCC
+
+/FMCS =
+         A9 * /A8 * /A7 * /A6 *  A5 * /A4 * /A3 * /A2       * /PORT240
+       + A9 * /A8 * /A7 * /A6 *  A5 * /A4 *  A3 * /A2 * /A1 * /PORT240
+       + A9 * /A8 * /A7 *  A6 * /A5 * /A4 * /A3 * /A2       *  PORT240
+       + A9 * /A8 * /A7 *  A6 * /A5 * /A4 *  A3 * /A2 * /A1 *  PORT240
+       + A9 *  A8 *  A7 * /A6 * /A5 * /A4 *  A3 * /A2
+
+LED = FMCS
+
+DESCRIPTION
+     9 8 7 6 5 4 3 2 1 0
+220h 1 0 0 0 1 0 0 0 x x
+228h 1 0 0 0 1 0 1 0 0 x
+240h 1 0 0 1 0 0 0 0 x x
+248h 1 0 0 1 0 0 1 0 0 x
+388h 1 1 1 0 0 0 1 0 x x
