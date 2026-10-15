@@ -98,15 +98,23 @@ mux_chain:
     jmp dword ptr cs:[old_int2f]
 mux_handler endp
 
+include via_res.inc
+
 resident_end label byte
 
 legacy_mode db 0
+via_mode db 0
 device_index dw 0FFFFh
 pci_device dw 0
+ch365_command dw 0
+ch365_changed db 0
+pci_expected_word dw 0
 
-banner db 'PCI-OPL3 driver 0.1',13,10,'$'
+banner db 'PCI-OPL3 driver 0.2',13,10,'$'
 usage db 'Usage: PCIOPL3 [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
+      db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
       db '  Default: redirect 388h-38Bh to CH365 PCI BAR0+0..3',13,10
+      db '  /VIA     VIA 686/A/B or 8231 FM trap via NMI; no EMM386',13,10
       db '  /L       legacy mode: IO wait cycles only, no PCI redirect',13,10
       db '  /D:n     CH365 index (0..255); required if more than one',13,10
       db '  /W:n     IO wait cycles (0..255, default 1)',13,10
@@ -127,6 +135,7 @@ msg_pci_error db 'Error: PCI BIOS configuration access failed.',13,10,'$'
 msg_bad_bar db 'Error: CH365 BAR0 must be an assigned 16-bit I/O range.',13,10,'$'
 msg_ok_device db 'CH365 index: $'
 msg_ok_bar db '; BAR0: $'
+msg_ch365_restore db 'Warning: CH365 command register could not be restored. Reboot.',13,10,'$'
 
 print_dollar proc near
     mov ah, 09h
@@ -216,6 +225,8 @@ have_switch:
     dec cl
     cmp al, 'L'
     je parse_legacy
+    cmp al, 'V'
+    je parse_via
     test cl, cl
     jz args_bad
     cmp byte ptr [si], ':'
@@ -274,6 +285,18 @@ parse_legacy:
     mov byte ptr [legacy_mode], 1
     jmp value_done
 
+parse_via:
+    cmp cl, 2
+    jb args_bad
+    mov ax, word ptr [si]
+    and ax, 0DFDFh
+    cmp ax, 'AI'                  ; little-endian spelling of IA
+    jne args_bad
+    add si, 2
+    sub cl, 2
+    mov byte ptr [via_mode], 1
+    jmp value_done
+
 parse_port:
     xor ax, ax
     xor di, di
@@ -324,6 +347,13 @@ value_done:
     jmp parse_next
 
 args_done:
+    cmp byte ptr [via_mode], 0
+    je short legacy_args
+    cmp byte ptr [legacy_mode], 0
+    jne args_bad
+    cmp byte ptr [port_count], 0
+    jne args_bad                  ; VIA has a fixed hardware FM decode
+legacy_args:
     cmp byte ptr [legacy_mode], 0
     je short ports_args
     cmp word ptr [device_index], 0FFFFh
@@ -437,15 +467,16 @@ select_device:
     mov ax, 0B10Ah
     int 1Ah
     jc pci_error
+    test ah, ah
+    jnz pci_error
     test cl, 1                    ; I/O space, not memory
     jz bad_bar
     and ecx, 0FFFFFFFCh
     cmp ecx, 0100h
     jb bad_bar
-    movzx eax, byte ptr [port_count]
-    add eax, ecx                  ; all mapped ports must fit in DX
-    jc bad_bar
-    cmp eax, 10000h
+    test ecx, 0FFh               ; CH365 BAR0 is a 256-byte I/O window
+    jnz bad_bar
+    cmp ecx, 0FF00h
     ja bad_bar
     mov word ptr [bar0], cx
 
@@ -454,13 +485,9 @@ select_device:
     mov ax, 0B109h
     int 1Ah
     jc pci_error
-    test cl, 1
-    jnz short pci_ready
-    or cx, 1                      ; enable I/O decoding, preserve other bits
-    mov bx, word ptr [pci_device]
-    mov ax, 0B10Ch
-    int 1Ah
-    jc short pci_error
+    test ah, ah
+    jnz pci_error
+    mov word ptr [ch365_command], cx
 pci_ready:
     clc
     ret
@@ -482,6 +509,65 @@ pci_failed:
     stc
     ret
 setup_pci endp
+
+; Delay PCI writes until discovery and mode-specific validation have passed.
+enable_ch365 proc near
+    mov cx, word ptr [ch365_command]
+    test cl, 1
+    jnz short ch365_enabled
+    mov byte ptr [ch365_changed], 1 ; a failed BIOS call may still have written
+    or cx, 1
+    call write_ch365_command
+    jc short ch365_enable_failed
+ch365_enabled:
+    clc
+    ret
+ch365_enable_failed:
+    mov dx, offset msg_pci_error
+    stc
+    ret
+enable_ch365 endp
+
+write_ch365_command proc near
+    mov word ptr [pci_expected_word], cx
+    mov bx, word ptr [pci_device]
+    mov di, 4
+    mov ax, 0B10Ch
+    int 1Ah
+    jc short ch365_write_failed
+    test ah, ah
+    jnz short ch365_write_failed
+    mov bx, word ptr [pci_device]
+    mov di, 4
+    mov ax, 0B109h
+    int 1Ah
+    jc short ch365_write_failed
+    test ah, ah
+    jnz short ch365_write_failed
+    cmp cx, word ptr [pci_expected_word]
+    jne short ch365_write_failed
+    clc
+    ret
+ch365_write_failed:
+    stc
+    ret
+write_ch365_command endp
+
+restore_ch365 proc near
+    push dx
+    cmp byte ptr [ch365_changed], 0
+    je short ch365_restore_done
+    mov cx, word ptr [ch365_command]
+    call write_ch365_command
+    jnc short ch365_restore_done
+    mov dx, offset msg_ch365_restore
+    call print_dollar
+ch365_restore_done:
+    pop dx
+    ret
+restore_ch365 endp
+
+include via_init.inc
 
 start:
     push cs
@@ -511,6 +597,8 @@ install:
     cmp cx, MUX_CX
     je already_installed
 not_installed:
+    cmp byte ptr [via_mode], 0
+    jne install_via
 
     ; Never invoke INT 67h in true real mode. On machines without an EMS
     ; manager the vector is not guaranteed to contain a callable handler.
@@ -539,6 +627,8 @@ emm_present:
     jne short install_handler
     call setup_pci
     jc pci_install_failed
+    call enable_ch365
+    jc pci_install_failed
 install_handler:
     xor edx, edx
     mov dx, word ptr [port_min]
@@ -555,7 +645,8 @@ install_handler:
     int 2Fh
     jc install_failed
 
-    ; Hook INT 2Fh only after EMM386 accepted the virtualization handler.
+installation_ready:
+    ; Publish our presence only after the selected backend is installed.
     mov ax, 352Fh
     int 21h
     mov word ptr [old_int2f], bx
@@ -625,12 +716,14 @@ already_installed:
     int 21h
 
 install_failed:
+    call restore_ch365
     mov dx, offset msg_install
     call print_dollar
     mov ax, 4C04h
     int 21h
 
 pci_install_failed:
+    call restore_ch365
     call print_dollar
     mov ax, 4C06h
     int 21h
