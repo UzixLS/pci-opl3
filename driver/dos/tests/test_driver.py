@@ -1,0 +1,457 @@
+"""Execute the built COM in Unicorn with a modeled DOS/PCI BIOS and VIA latch.
+
+This tests software control flow and actual assembled instructions, not VIA
+electrical behavior, NMI timing, or a BIOS/DOS extender's interrupt routing.
+Run after build.bat: python tests/test_driver.py
+Dependency: unicorn 2.x (also found in dos/.test-deps for local development).
+"""
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+DOS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(DOS / ".test-deps"))
+from unicorn import Uc, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN, UC_HOOK_CODE
+from unicorn.x86_const import *
+
+CH365, AUDIO, BRIDGE = 0x10, 0x85, 0x80
+BASE, LATCH = 0xC000, 0xD000
+OLD_NMI = (0x20, 0x9000)
+
+
+def device(vendor, product, command=1, bar0=0, bar1=0):
+    result = bytearray(256)
+    struct.pack_into("<HHH", result, 0, vendor, product, command)
+    struct.pack_into("<II", result, 0x10, bar0, bar1)
+    return result
+
+
+class Machine:
+    def __init__(self, bridge=0x8231, revision=0x10, protected=False):
+        self.uc = Uc(UC_ARCH_X86, UC_MODE_16)
+        self.uc.mem_map(0, 0x200000)
+        self.config = {
+            CH365: device(0x4348, 0x5049, command=0, bar0=BASE | 1),
+            AUDIO: device(0x1106, 0x3058, bar1=LATCH | 1),
+            BRIDGE: device(0x1106, bridge),
+        }
+        self.config[AUDIO][8] = revision
+        self.config[AUDIO][0x42] = 0x19  # unrelated bits must be preserved
+        self.config[AUDIO][0x48] = 0xA7  # disabled, SMI selected, mixing bit set
+        self.original = {k: bytes(v) for k, v in self.config.items()}
+        self.output = ""
+        self.writes = []
+        self.io = []
+        self.events = {}
+        self.fail = lambda operation, bdf, offset, count: None
+        self.accesses = []
+        self.exit_code = None
+        self.resident = False
+        self.resident_end = None
+        self.emm_table = None
+        self.emm_accept = True
+        self.installed = False
+        self.old_nmi_calls = 0
+        self.stop_address = None
+        self.set_vector(2, *OLD_NMI)
+        self.uc.mem_write(0x90020, b"\xcf")  # previous NMI handler: IRET
+        self.set_vector(0x2F, 0x40, 0x9000)
+        self.uc.mem_write(0x90040, b"\xcf")
+        self.uc.hook_add(UC_HOOK_INTR, self.interrupt)
+        self.uc.hook_add(UC_HOOK_INSN, self.in_port, None, 1, 0, UC_X86_INS_IN)
+        self.uc.hook_add(UC_HOOK_INSN, self.out_port, None, 1, 0, UC_X86_INS_OUT)
+        self.uc.hook_add(UC_HOOK_CODE, self.code)
+        self.protected = protected
+
+    def r(self, reg):
+        return self.uc.reg_read(reg)
+
+    def w(self, reg, value):
+        self.uc.reg_write(reg, value)
+
+    def cf(self, enabled):
+        self.w(UC_X86_REG_EFLAGS, (self.r(UC_X86_REG_EFLAGS) & ~1) | bool(enabled))
+
+    def vector(self, number):
+        return struct.unpack("<HH", self.uc.mem_read(number * 4, 4))
+
+    def set_vector(self, number, offset, segment):
+        self.uc.mem_write(number * 4, struct.pack("<HH", offset, segment))
+
+    def code(self, uc, address, size, data):
+        if address == 0x90020:
+            self.old_nmi_calls += 1
+        if address == self.stop_address:
+            uc.emu_stop()
+        # Model the status reported in V86 mode; DOS and PCI calls below are
+        # mocked, so no EMM386 monitor/GDT is actually running in this test.
+        if self.protected and bytes(uc.mem_read(address, size)) == b"\x0f\x01\xe0":
+            self.w(UC_X86_REG_AX, 1)  # SMSW AX: PE set
+            self.w(UC_X86_REG_IP, self.r(UC_X86_REG_IP) + size)
+
+    def in_port(self, uc, port, size, data):
+        self.io.append(("in", port, size))
+        return self.events.get(port, 0x10)
+
+    def out_port(self, uc, port, size, value, data):
+        self.io.append(("out", port, size, value))
+
+    def interrupt(self, uc, number, data):
+        ax = self.r(UC_X86_REG_AX)
+        ah, al = ax >> 8, ax & 255
+        if number == 0x21:
+            if ah == 9:
+                address = self.r(UC_X86_REG_DS) * 16 + self.r(UC_X86_REG_DX)
+                chars = bytes(uc.mem_read(address, 2048)).split(b"$", 1)[0]
+                assert len(chars) < 2048, "unterminated DOS message"
+                self.output += chars.decode("ascii")
+            elif ah == 2:
+                self.output += chr(self.r(UC_X86_REG_DL))
+            elif ah == 0x35:
+                offset, segment = self.vector(al)
+                self.w(UC_X86_REG_BX, offset)
+                self.w(UC_X86_REG_ES, segment)
+            elif ah == 0x25:
+                self.set_vector(al, self.r(UC_X86_REG_DX), self.r(UC_X86_REG_DS))
+            elif ah == 0x49:
+                self.cf(False)
+            elif ah in (0x31, 0x4C):
+                self.exit_code = al
+                self.resident = ah == 0x31
+                if self.resident:
+                    self.resident_end = 0x10000 + self.r(UC_X86_REG_DX) * 16
+                uc.emu_stop()
+            else:
+                raise AssertionError(f"unexpected DOS call {ax:04x}")
+        elif number == 0x1A:
+            self.pci(ax)
+        elif number == 0x67:
+            assert ax == 0xFFA5
+            self.w(UC_X86_REG_AX, 0x84A5)
+        elif number == 0x2F:
+            if ax == 0xD7F0:
+                if self.installed:
+                    self.w(UC_X86_REG_AX, 0x504F)
+            elif ax == 0x4A15:
+                self.emm_table = (self.r(UC_X86_REG_EDX), self.r(UC_X86_REG_CX),
+                                  self.r(UC_X86_REG_SI), self.r(UC_X86_REG_DI))
+                self.cf(not self.emm_accept)
+            else:
+                raise AssertionError(f"unexpected multiplex call {ax:04x}")
+        else:
+            raise AssertionError(f"unexpected interrupt {number:02x} at {self.r(UC_X86_REG_IP):04x}")
+
+    def pci(self, ax):
+        self.cf(False)
+        self.w(UC_X86_REG_AH, 0)
+        if ax == 0xB101:
+            self.w(UC_X86_REG_EDX, 0x20494350)
+            return
+        if ax == 0xB102:
+            ids = (self.r(UC_X86_REG_DX), self.r(UC_X86_REG_CX))
+            matches = sorted(k for k, v in self.config.items()
+                             if struct.unpack_from("<HH", v) == ids)
+            index = self.r(UC_X86_REG_SI)
+            if index < len(matches):
+                self.w(UC_X86_REG_BX, matches[index])
+            else:
+                self.w(UC_X86_REG_AH, 0x86)
+                self.cf(True)
+            return
+        assert 0xB108 <= ax <= 0xB10D, f"unexpected PCI call {ax:04x}"
+        bdf, offset = self.r(UC_X86_REG_BX), self.r(UC_X86_REG_DI)
+        write = ax >= 0xB10B
+        size = (1, 2, 4)[(ax - 0xB108) % 3]
+        self.accesses.append(("write" if write else "read", bdf, offset))
+        count = self.accesses.count(self.accesses[-1])
+        failure = self.fail(self.accesses[-1][0], bdf, offset, count)
+        if bdf not in self.config or failure in ("before", "ah_only"):
+            self.w(UC_X86_REG_AH, 0x87)
+            self.cf(failure != "ah_only")
+            return
+        if write:
+            value = self.r(UC_X86_REG_ECX) & ((1 << (size * 8)) - 1)
+            self.writes.append((bdf, offset, value))
+            self.config[bdf][offset:offset + size] = value.to_bytes(size, "little")
+            if bdf == AUDIO and offset in (0x42, 0x48):
+                # A live trap must never point to the old/freed NMI handler.
+                if self.config[AUDIO][0x42] & 4 and not self.config[AUDIO][0x48] & 1:
+                    assert self.vector(2)[1] == 0x1000
+        else:
+            value = int.from_bytes(self.config[bdf][offset:offset + size], "little")
+            if failure == "mismatch":
+                value ^= 1
+            reg = {1: UC_X86_REG_CL, 2: UC_X86_REG_CX, 4: UC_X86_REG_ECX}[size]
+            self.w(reg, value)
+        if failure == "after":
+            self.w(UC_X86_REG_AH, 0x87)
+            self.cf(True)
+
+    def install(self, args="/VIA"):
+        image = (DOS / "pciopl3.com").read_bytes()
+        self.uc.mem_write(0x10100, image)
+        tail = (" " + args).encode("ascii") if args else b""
+        self.uc.mem_write(0x10080, bytes([len(tail)]) + tail + b"\r")
+        self.uc.mem_write(0x1002C, struct.pack("<H", 0xA000))
+        for reg in (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
+            self.w(reg, 0x1000)
+        self.w(UC_X86_REG_SP, 0xFFFE)
+        self.w(UC_X86_REG_EFLAGS, 0x202)
+        self.uc.emu_start(0x10100, 0x200000, count=500000)
+        assert self.exit_code is not None, "driver did not terminate"
+        if self.resident:
+            # DOS can reuse everything above the kept paragraphs immediately.
+            # Poison it to catch handlers referring to discarded init data.
+            end = 0x10100 + len(image)
+            self.uc.mem_write(self.resident_end, b"\xCC" * (end - self.resident_end))
+        return self
+
+    def invoke_nmi(self, status=1, index=0x20, value=0xAB):
+        self.events = {LATCH: status, LATCH + 2: index, LATCH + 1: value}
+        self.io.clear()
+        registers = {
+            UC_X86_REG_EAX: 0x87654321, UC_X86_REG_EBX: 0xFEDCBA98,
+            UC_X86_REG_ECX: 0x76543210, UC_X86_REG_EDX: 0x89ABCDEF,
+            UC_X86_REG_ESI: 0x11223344, UC_X86_REG_EDI: 0x55667788,
+            UC_X86_REG_EBP: 0x99887766, UC_X86_REG_ESP: 0x1234F000,
+            UC_X86_REG_DS: 0x3000, UC_X86_REG_ES: 0x4000,
+            UC_X86_REG_FS: 0x5000, UC_X86_REG_GS: 0x6000,
+            UC_X86_REG_SS: 0x7000,
+        }
+        for reg, initial in registers.items():
+            self.w(reg, initial)
+        flags = 0xE47  # IF, DF, OF, ZF, PF, CF: handler must restore all
+        self.uc.mem_write(0x7EFFA, struct.pack("<HHH", 0x120, 0x8000, flags))
+        self.w(UC_X86_REG_ESP, 0x1234EFFA)
+        self.w(UC_X86_REG_EFLAGS, flags & ~0x300)
+        offset, segment = self.vector(2)
+        assert segment * 16 + offset < self.resident_end
+        self.w(UC_X86_REG_CS, segment)
+        self.stop_address = 0x80120
+        self.uc.emu_start(segment * 16 + offset, 0x200000, count=10000)
+        assert self.r(UC_X86_REG_CS) == 0x8000
+        assert self.r(UC_X86_REG_IP) == 0x120
+        for reg, initial in registers.items():
+            assert self.r(reg) == initial, (reg, hex(self.r(reg)), hex(initial))
+        assert self.r(UC_X86_REG_EFLAGS) & 0xFFFF == flags
+        return self.io
+
+    def invoke_emm_io(self, source, output, value=0xAB):
+        _, count, table, _ = self.emm_table
+        entries = struct.unpack("<" + "HH" * count, self.uc.mem_read(0x10000 + table, count * 4))
+        handler = dict(zip(entries[::2], entries[1::2]))[source]
+        self.io.clear()
+        before = {UC_X86_REG_EAX: 0x12345600 | value, UC_X86_REG_EBX: 0x76543210,
+                  UC_X86_REG_ECX: 4 if output else 0, UC_X86_REG_EDX: 0x87650000 | source}
+        for reg, initial in before.items():
+            self.w(reg, initial)
+        self.w(UC_X86_REG_SS, 0x7000)
+        self.w(UC_X86_REG_ESP, 0xF000)
+        self.uc.mem_write(0x7F000, struct.pack("<HH", 0x120, 0x8000))
+        self.w(UC_X86_REG_CS, 0x1000)
+        self.stop_address = 0x80120
+        self.uc.emu_start(0x10000 + handler, 0x200000, count=10000)
+        assert self.r(UC_X86_REG_CS) == 0x8000
+        assert self.r(UC_X86_REG_IP) == 0x120
+        assert self.r(UC_X86_REG_ESP) == 0xF004
+        if not output:
+            before[UC_X86_REG_EAX] = 0x1234565A
+        for reg, initial in before.items():
+            assert self.r(reg) == initial
+        assert not self.r(UC_X86_REG_EFLAGS) & 1
+        return self.io
+
+
+class DriverTests(unittest.TestCase):
+    def test_chipset_families_and_revisions(self):
+        for bridge, revision in ((0x686, 0), (0x686, 0x10), (0x686, 0x20),
+                                 (0x686, 0x40), (0x8231, 0x10)):
+            with self.subTest(bridge=bridge, revision=revision):
+                m = Machine(bridge, revision).install()
+                self.assertEqual(m.exit_code, 0, m.output)
+                self.assertTrue(m.resident)
+                self.assertEqual(m.config[AUDIO][0x42], 0x1D)
+                self.assertEqual(m.config[AUDIO][0x48], 0xA2)
+                self.assertEqual(m.config[CH365][4], 1)
+                self.assertIsNone(m.emm_table)
+
+    def test_latched_writes_context_and_repeated_nmis(self):
+        for wait in (0, 1, 2, 255):
+            m = Machine().install(f"/VIA /W:{wait}")
+            self.assertEqual(m.exit_code, 0, m.output)
+            for bank, index, value in ((1, 0x20, 0xAB), (2, 5, 1), (1, 0x40, 0), (2, 0xFF, 0xFF)):
+                with self.subTest(wait=wait, bank=bank, index=index, value=value):
+                    io = m.invoke_nmi(bank, index, value)
+                    port = BASE + (bank - 1) * 2
+                    self.assertEqual(io, [("in", LATCH, 1), ("in", LATCH + 2, 1),
+                                          ("in", LATCH + 1, 1), ("out", port, 1, index)]
+                                     + [("in", 0x61, 1)] * wait
+                                     + [("out", port + 1, 1, value)]
+                                     + [("in", 0x61, 1)] * wait)
+            self.assertEqual(m.old_nmi_calls, 0)
+
+    def test_unrelated_nmis_chain_without_writes(self):
+        m = Machine().install()
+        for count, status in enumerate((0, 3, 0xFC, 0xFF), 1):
+            self.assertEqual(m.invoke_nmi(status), [("in", LATCH, 1)])
+            self.assertEqual(m.old_nmi_calls, count)
+
+    def test_case_insensitive_switch_and_ch365_selection(self):
+        m = Machine()
+        m.config[0x18] = device(0x4348, 0x5049, command=0, bar0=0xE001)
+        m.install("-via /d=1 /w=0")
+        self.assertEqual(m.exit_code, 0, m.output)
+        self.assertEqual(m.config[0x18][4], 1)
+        self.assertEqual(m.config[CH365][4], 0)
+
+    def test_bad_arguments_have_no_side_effects(self):
+        for args in ("/V", "/VI", "/VIAX", "/VIA:1", "/VIA /L", "/L /VIA",
+                     "/VIA /P:388", "/P:388 /VIA", "/VIA /W:256", "/VIA /D:0 /D:1"):
+            with self.subTest(args=args):
+                m = Machine().install(args)
+                self.assertEqual(m.exit_code, 1, m.output)
+                self.assertEqual(m.writes, [])
+                self.assertEqual(m.vector(2), OLD_NMI)
+
+    def test_real_mode_and_duplicate_guards(self):
+        m = Machine(protected=True).install()
+        self.assertEqual(m.exit_code, 7, m.output)
+        self.assertEqual(m.writes, [])
+        m = Machine()
+        m.installed = True
+        m.install()
+        self.assertEqual(m.exit_code, 5)
+        self.assertEqual(m.accesses, [])
+
+    def test_numeric_argument_limits(self):
+        for args in ("/W:", "/W:256", "/W:65535", "/W:65536", "/W:99999",
+                     "/W:+1", "/W:-1", "/W:1x", "/D:256", "/D:65536",
+                     "/P:", "/P:ff", "/P:0000", "/P:10000", "/P:00388",
+                     "/P:00000", "/P:fffff", "/P:0x388", "/P:388h", "/P:38g"):
+            with self.subTest(args=args):
+                m = Machine(protected=True).install(args)
+                self.assertEqual(m.exit_code, 1, m.output)
+                self.assertEqual(m.accesses, [])
+                self.assertIsNone(m.emm_table)
+
+    def test_numeric_argument_leading_zeroes_and_port_order(self):
+        args = "/D:000 /W:" + "0" * 40 + "255 /P:fFfF /P:0100 /P:FFFF"
+        m = Machine(protected=True).install(args)
+        self.assertEqual(m.exit_code, 0, m.output)
+        self.assertIn("CH365 index: 0; BAR0: C000", m.output)
+        self.assertIn("Installed for ports: FFFFh, 0100h; IO wait cycles: 255", m.output)
+        span, count, table, _ = m.emm_table
+        self.assertEqual((span, count), (0xFFFF0100, 2))
+        entries = struct.unpack("<HHHH", m.uc.mem_read(0x10000 + table, 8))
+        self.assertEqual(entries[::2], (0xFFFF, 0x100))
+
+    def test_preflight_rejections(self):
+        def bar(m, bdf, offset, value):
+            struct.pack_into("<I", m.config[bdf], offset, value)
+        cases = [
+            lambda m: m.config.pop(AUDIO),
+            lambda m: m.config.update({0x95: device(0x1106, 0x3058)}),
+            lambda m: m.config.update({BRIDGE: device(0x1106, 0x3177)}),
+            lambda m: m.config.update({BRIDGE: device(0x1234, 0x8231)}),
+            lambda m: m.config[AUDIO].__setitem__(4, 0),
+            lambda m: bar(m, AUDIO, 0x14, 0),
+            lambda m: bar(m, AUDIO, 0x14, 0x10001),
+            lambda m: bar(m, AUDIO, 0x14, BASE + 0xF1),
+            lambda m: bar(m, AUDIO, 0x14, 0x389),
+            lambda m: bar(m, CH365, 0x10, 0x301),
+            lambda m: bar(m, CH365, 0x10, 0xFFF1),
+            lambda m: (m.config[AUDIO].__setitem__(0x42, 4), m.config[AUDIO].__setitem__(0x48, 0)),
+            lambda m: m.config.update({0x18: device(0x4348, 0x5049)}),
+        ]
+        for index, modify in enumerate(cases):
+            with self.subTest(case=index):
+                m = Machine()
+                modify(m)
+                m.install()
+                self.assertEqual(m.exit_code, 6, m.output)
+                self.assertEqual(m.writes, [])
+                self.assertEqual(m.vector(2), OLD_NMI)
+
+    def test_each_setup_write_failure_rolls_back(self):
+        for target in ((CH365, 4, 1), (AUDIO, 0x48, 1), (AUDIO, 0x42, 1), (AUDIO, 0x48, 2)):
+            for failure in ("before", "after", "ah_only"):
+                with self.subTest(target=target, failure=failure):
+                    m = Machine()
+                    m.fail = lambda op, bdf, off, count: failure if op == "write" and (bdf, off, count) == target else None
+                    m.install()
+                    self.assertEqual(m.exit_code, 6, m.output)
+                    self.assertFalse(m.resident)
+                    self.assertEqual({k: bytes(v) for k, v in m.config.items()}, m.original)
+                    self.assertEqual(m.vector(2), OLD_NMI)
+                    self.assertEqual(m.vector(0x2F), (0x40, 0x9000))
+
+    def test_readback_mismatch_rolls_back(self):
+        m = Machine()
+        m.fail = lambda op, bdf, off, count: "mismatch" if (op, bdf, off, count) == ("read", AUDIO, 0x48, 3) else None
+        m.install()
+        self.assertEqual(m.exit_code, 6, m.output)
+        self.assertEqual({k: bytes(v) for k, v in m.config.items()}, m.original)
+        self.assertEqual(m.vector(2), OLD_NMI)
+
+    def test_failed_rollback_retains_live_handler_and_command(self):
+        m = Machine()
+        def fail(op, bdf, off, count):
+            if (op, bdf, off, count) == ("write", AUDIO, 0x48, 2):
+                return "after"  # hardware enabled, BIOS reports error
+            if op == "write" and bdf == AUDIO and off == 0x48 and count >= 3:
+                return "before"  # cannot turn it off
+        m.fail = fail
+        m.install()
+        self.assertEqual(m.exit_code, 8, m.output)
+        self.assertTrue(m.resident)
+        self.assertEqual(m.vector(2)[1], 0x1000)
+        self.assertEqual(m.vector(0x2F)[1], 0x1000)
+        self.assertEqual(m.config[CH365][4], 1)
+        self.assertIn(("out", BASE + 1, 1, 0xAB), m.invoke_nmi())
+
+    def test_default_still_requires_emm386(self):
+        m = Machine().install("")
+        self.assertEqual(m.exit_code, 3, m.output)
+        self.assertEqual(m.writes, [])
+
+    def test_emm386_redirect_and_legacy_regression(self):
+        for args, ports in (("", [0x388, 0x389, 0x38A, 0x38B]),
+                            ("/L /P:220 /P:221 /P:220", [0x220, 0x221]),
+                            ("/P:38A /P:388 /W:2", [0x38A, 0x388])):
+            with self.subTest(args=args):
+                m = Machine(protected=True).install(args)
+                self.assertEqual(m.exit_code, 0, m.output)
+                self.assertTrue(m.resident)
+                span, count, table, end = m.emm_table
+                self.assertEqual(span, max(ports) * 65536 + min(ports))
+                self.assertEqual(count, len(ports))
+                entries = struct.unpack("<" + "HH" * count, m.uc.mem_read(0x10000 + table, 4 * count))
+                self.assertEqual(list(entries[::2]), ports)
+                self.assertLess(0x10000 + end, m.resident_end + 1)
+                self.assertEqual(m.vector(2), OLD_NMI)
+                if "/L" in args:
+                    self.assertEqual(m.writes, [])
+
+    def test_emm386_rejection_restores_ch365(self):
+        m = Machine(protected=True)
+        m.emm_accept = False
+        m.install("")
+        self.assertEqual(m.exit_code, 4, m.output)
+        self.assertEqual({k: bytes(v) for k, v in m.config.items()}, m.original)
+
+    def test_emm386_read_write_handler_regression(self):
+        for args, source, target in (("", 0x388, BASE), ("", 0x38B, BASE + 3),
+                                     ("/L", 0x38B, 0x38B),
+                                     ("/P:38A /P:388", 0x388, BASE + 1)):
+            with self.subTest(args=args, source=source):
+                m = Machine(protected=True).install(args)
+                m.events[target] = 0x5A
+                self.assertEqual(m.invoke_emm_io(source, True),
+                                 [("out", target, 1, 0xAB), ("in", 0x61, 1)])
+                self.assertEqual(m.invoke_emm_io(source, False),
+                                 [("in", target, 1), ("in", 0x61, 1)])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

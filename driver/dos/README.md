@@ -38,6 +38,32 @@ build.bat
 
 The result is `PCIOPL3.COM`.
 
+### Source layout
+
+The driver is assembled as one `.COM` translation unit through `include`:
+
+- `pciopl3.asm`: command-line parsing, the common ordered port list, shared
+  I/O delay and presence handler, backend selection and TSR exit.
+- `util.inc`: reusable DOS output helpers, bounded space skipping and unsigned
+  decimal/hexadecimal 16-bit parsing. These routines take register arguments
+  and have no driver-global or PSP dependencies. Key syntax, value/digit-count
+  limits and mode compatibility remain in `pciopl3.asm`.
+- `emm_res.inc` / `emm_init.inc`: EMM386's resident I/O handler and dispatch
+  table, detection and installation. The installer builds the EMM386 table
+  from the common port list; the parser does not store backend callbacks.
+- `via_res.inc` / `via_init.inc`: VIA's resident NMI handler, chipset checks,
+  FM-trap configuration and rollback.
+- `pci_ch365.inc`: shared PCI BIOS discovery and CH365 BAR0 validation,
+  command-register updates and rollback, independent of the selected backend.
+
+All resident handlers and their data precede `resident_end`. Resident and
+nonresident includes are grouped on either side of this boundary. The common
+port list and installation code follow it and are discarded after installation.
+Backend installers enter after the common presence check and jump to
+`installation_ready` on success. Shared PCI/CH365 failures supply a DOS
+message in `DS:DX` and jump to `pci_install_failed`. A future backend can use
+the same port list and CH365 helpers with its own resident handler and setup.
+
 ## Install
 
 Load EMM386 in `CONFIG.SYS`, for example:
@@ -184,6 +210,7 @@ After building, run the emulator tests with Python and Unicorn 2.x:
 ```text
 python -m pip install --target .test-deps unicorn==2.1.4
 python tests/test_driver.py
+python tests/test_util.py
 ```
 
 The tests execute `pciopl3.com` with modeled DOS/PCI BIOS calls and VIA latch
@@ -191,6 +218,11 @@ values. They cover chipset discovery, argument validation, both OPL banks,
 register/stack preservation, NMI chaining, PCI failures and rollback, and
 the existing EMM386 installation path. This does not emulate a VIA chipset's
 NMI latency, FM timers, or a real DOS extender/EMM386 monitor.
+
+The utility tests assemble `util.inc` independently of the driver and check
+its documented register contracts, buffer bounds, numeric overflow and
+inputs longer than 255 bytes. They also require Open Watcom in `WATCOM`
+(default `C:\Dev\ow`); temporary fixture outputs go into `tests/__pycache__`.
 
 ## Limitations
 
