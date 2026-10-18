@@ -1,0 +1,4 @@
+*.bat text eol=crlf
+*.INF text eol=crlf
+*.TXT text eol=crlf
+*.REG text eol=crlf

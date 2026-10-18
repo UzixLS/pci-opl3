@@ -1,0 +1,37 @@
+[Version]
+Signature="$CHICAGO$"
+Class=Media
+Provider=%Provider%
+
+[Manufacturer]
+%Provider%=PCI_OPL3
+
+[PCI_OPL3]
+%DeviceDesc%=PCI_OPL3.Install,PCI\VEN_4348&DEV_5049
+
+[PCI_OPL3.Install]
+CopyFiles=PCI_OPL3.Copy
+AddReg=PCI_OPL3.Registry
+
+[PCI_OPL3.Copy]
+PCIOPL3.VXD
+
+[PCI_OPL3.Registry]
+HKR,,DevLoader,,*CONFIGMG
+HKR,,DeviceDriver,,PCIOPL3.VXD
+HKR,,WaitCycles,0x00010001,1
+HKR,,SBBase,0x00010001,0
+
+[DestinationDirs]
+PCI_OPL3.Copy=11
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[SourceDisksFiles]
+PCIOPL3.VXD=1
+
+[Strings]
+Provider="PCI-OPL3"
+DeviceDesc="PCI-OPL3 DOS FM"
+DiskName="PCI-OPL3 Windows 95/98/Me Driver"

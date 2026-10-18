@@ -1,0 +1,11 @@
+format windows vxd dynamic
+option quiet
+option nodefaultlibs
+# PRELOAD + nondiscardable maps to locked LCODE/LDATA in VXDLDR.
+# RESIDENT means SCODE/SDATA; VXDLDR rejects a DDB in either of those.
+segment class 'LCODE' preload nondiscardable shared
+segment class 'LDATA' preload nondiscardable shared
+option map=build/pciopl3.map
+name dist/PCIOPL3.VXD
+file build/entry.obj,build/core.obj
+export PCIOPL3_DDB.1

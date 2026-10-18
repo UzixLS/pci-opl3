@@ -1,0 +1,79 @@
+PCI-OPL3 DOS FM driver 0.1 for Windows 95/98/Me
+
+INSTALLATION
+
+1. Copy this directory to the target computer.
+2. In New Hardware or Device Manager's Update driver, choose Have Disk and
+   select PCIOPL3.INF. Select "PCI-OPL3 DOS FM" and restart Windows.
+3. Check the device under Sound, video and game controllers for errors.
+4. Run OPLTEST /T in a DOS window. Both timer tests should pass, followed
+   by a bank 0 tone on the left and a bank 1 tone on the right.
+5. Close that DOS window before starting a game in another session.
+
+Install only on PCI-OPL3 hardware: other CH365 cards share PCI ID 4348:5049.
+One card is supported. No SYSTEM.INI entry or DOS TSR is needed.
+
+The first DOS session accessing FM owns the card until that session closes.
+Returning to its DOS prompt keeps ownership. This driver provides FM only;
+Sound Blaster digital effects require another sound driver.
+
+To update the VxD, close DOS sessions, disable the device, replace
+%windir%\SYSTEM\PCIOPL3.VXD, then reboot and enable the device.
+To uninstall, remove PCI-OPL3 DOS FM in Device Manager and restart.
+
+SETTINGS
+
+Edit REG_DWORD values in the device's software key with Regedit:
+HKLM\System\CurrentControlSet\Services\Class\Media\NNNN
+Find NNNN by DriverDesc="PCI-OPL3 DOS FM" and DeviceDriver=PCIOPL3.VXD.
+PCISTAT prints the path; a System-class installation uses Class\System\NNNN.
+
+WaitCycles: decimal 0..255 (default 1), extra reads of port 61h per FM access.
+SBBase: hexadecimal 0, 220 or 240 (default 0), optional FM aliases.
+
+Ports 388h-38Bh map to CH365 BAR0+0..3. SBBase adds base+0..3 and base+8..9;
+the latter pair maps to bank 0. Disable/enable the device or reboot after
+editing. Invalid settings prevent startup. Reinstalling the INF restores
+defaults.
+
+SOUND BLASTER EFFECTS WITH WDM AUDIO
+
+If DOS effects stop while PCI-OPL3 is enabled, SBEMUL.SYS may be using the
+same FM ports. Keep SBBase=0, close DOS sessions, import SBEMUL.REG and reboot.
+It sets SoftFM (DWORD) to 1 under:
+HKLM\Software\Microsoft\Multimedia\WDMAudio\SBEmulator
+
+Save any existing SoftFM value first. To undo, restore it or delete only
+that value if it was absent, then reboot. The INF does not apply it.
+The setting is supported by SBEMUL 4.10.2222/4.10.2223; native VxD audio
+drivers require separate configuration. Reference:
+https://github.com/sdz-mods/VOPL3#3-sbemul-coexistence-softfm-and-sbpatchexe
+
+DIAGNOSTICS
+
+Run from this directory in a Windows DOS window:
+
+  PCISTAT /LOAD > PCISTAT.TXT
+
+PCISTAT reports settings, VxD state, installed/local file CRC32, SoftFM,
+the SBEMUL file version and BLASTER. File presence does not show whether
+SBEMUL is loaded. /LOAD attempts to load the installed VxD if needed; it
+does not start the PCI device.
+
+For PCISTAT, register result 0 is success and load type 2 is DeviceDriver.
+FFFFFFFF means a notification was not received. Start stages:
+0=none, 1=resources, 2=WaitCycles, 3=SBBase, 4=settings, 5=hooks, 6=running.
+The last start result is retained until the VxD unloads or starts again.
+
+If loading fails, run PCILOAD > PCILOAD.TXT. PCILOAD accepts an optional
+full path; the default is %windir%\SYSTEM\PCIOPL3.VXD. It releases only its
+own successful load. VXDLDR codes: 3=file open error, 4=file read error,
+5=already loaded, 6=bad VxD format, 7=initialization refused. These differ
+from Win32 errors and Device Manager problem codes.
+
+OPLTEST checks hardware timers; /T also plays both banks. /P:220 and /P:240
+select enabled aliases. Omit /T for the two-port aliases at 228h and 248h.
+Timer success alone does not verify audio output or identify the driver.
+
+Build instructions, ABI reference and test results: driver/win9x/README.md,
+ABI.md and TESTING.md in the source tree.
