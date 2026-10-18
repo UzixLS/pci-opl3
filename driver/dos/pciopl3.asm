@@ -50,6 +50,7 @@ mux_handler endp
 ; Resident backend code and data.
 include emm_res.inc
 include via_res.inc
+include iobp_res.inc
 
 resident_end label byte
 
@@ -58,9 +59,12 @@ include util.inc
 include pci_ch365.inc
 include emm_init.inc
 include via_init.inc
+include iobp_init.inc
 
 legacy_mode db 0
+emm_mode db 0                    ; explicit /EMM, for backend conflict checks
 via_mode db 0
+iobp_mode db 0
 device_index dw 0FFFFh
 
 ; Common ordered port list. Each backend builds its own resident dispatch data.
@@ -69,11 +73,14 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.2',13,10,'$'
-usage db 'Usage: PCIOPL3 [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
+banner db 'PCI-OPL3 driver 0.3',13,10,'$'
+usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
+      db '       PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '  Default: redirect 388h-38Bh to CH365 PCI BAR0+0..3',13,10
+      db '  /EMM     Microsoft EMM386 v4.46+ I/O virtualization (default)',13,10
       db '  /VIA     VIA 686/A/B or 8231 FM trap via NMI; no EMM386',13,10
+      db '  /IOBP    CPU I/O breakpoints; real mode, Pentium-class DE required',13,10
       db '  /L       legacy mode: IO wait cycles only, no PCI redirect',13,10
       db '  /D:n     CH365 index (0..255); required if more than one',13,10
       db '  /W:n     IO wait cycles (0..255, default 1)',13,10
@@ -111,8 +118,12 @@ have_switch:
     dec cl
     cmp al, 'L'
     je parse_legacy
+    cmp al, 'E'
+    je parse_emm
     cmp al, 'V'
     je parse_via
+    cmp al, 'I'
+    je parse_iobp
     test cl, cl
     jz args_bad
     cmp byte ptr [si], ':'
@@ -150,6 +161,18 @@ parse_legacy:
     mov byte ptr [legacy_mode], 1
     jmp value_done
 
+parse_emm:
+    cmp cl, 2
+    jb args_bad
+    mov ax, word ptr [si]
+    and ax, 0DFDFh
+    cmp ax, 'MM'
+    jne args_bad
+    add si, 2
+    sub cl, 2
+    mov byte ptr [emm_mode], 1
+    jmp value_done
+
 parse_via:
     cmp cl, 2
     jb args_bad
@@ -160,6 +183,22 @@ parse_via:
     add si, 2
     sub cl, 2
     mov byte ptr [via_mode], 1
+    jmp value_done
+
+parse_iobp:
+    cmp cl, 3
+    jb args_bad
+    mov ax, word ptr [si]
+    and ax, 0DFDFh
+    cmp ax, 'BO'                  ; little-endian spelling of OB
+    jne args_bad
+    mov al, byte ptr [si+2]
+    and al, 0DFh
+    cmp al, 'P'
+    jne args_bad
+    add si, 3
+    sub cl, 3
+    mov byte ptr [iobp_mode], 1
     jmp value_done
 
 parse_port:
@@ -180,9 +219,18 @@ value_done:
     jmp parse_next
 
 args_done:
+    cmp byte ptr [emm_mode], 0
+    je short via_args
+    cmp byte ptr [via_mode], 0
+    jne args_bad
+    cmp byte ptr [iobp_mode], 0
+    jne args_bad
+via_args:
     cmp byte ptr [via_mode], 0
     je short legacy_args
     cmp byte ptr [legacy_mode], 0
+    jne args_bad
+    cmp byte ptr [iobp_mode], 0
     jne args_bad
     cmp byte ptr [port_count], 0
     jne args_bad                  ; VIA has a fixed hardware FM decode
@@ -287,6 +335,8 @@ install:
 not_installed:
     cmp byte ptr [via_mode], 0
     jne install_via
+    cmp byte ptr [iobp_mode], 0
+    jne install_iobp
 
     jmp install_emm
 

@@ -17,12 +17,18 @@ through an NMI handler and does not need EMM386. This is an experimental
 hardware backend: the assembled driver has emulator tests, but has not yet
 been validated on a physical board.
 
+The optional `/IOBP` mode uses CPU Debug Extensions and a real-mode `INT 1`
+handler to forward byte reads and writes. It needs neither EMM386 nor a VIA
+chipset. This backend also has emulator tests and awaits physical validation.
+
 ## Requirements
 
 - Intel 486 or newer
 - Real DOS with Microsoft EMM386 v4.46 or newer active for the default and
-  `/L` modes; true real mode without a V86 manager for `/VIA`
-- PCI BIOS and a CH365 with an assigned I/O BAR0 below 64 KiB (default mode)
+  `/L` modes; true real mode without a V86 manager for `/VIA` or `/IOBP`
+- CPU Debug Extensions (`CPUID.01h:EDX.DE`, normally Pentium/AMD K5 or newer)
+  for `/IOBP`; ordinary 386/486 CPUs cannot use this backend
+- PCI BIOS and a CH365 with an assigned I/O BAR0 below 64 KiB, except with `/L`
 - Byte I/O accesses to the OPL ports
 
 The driver is not intended for a Windows DOS box. Microsoft EMM386 reserves
@@ -53,6 +59,8 @@ The driver is assembled as one `.COM` translation unit through `include`:
   from the common port list; the parser does not store backend callbacks.
 - `via_res.inc` / `via_init.inc`: VIA's resident NMI handler, chipset checks,
   FM-trap configuration and rollback.
+- `iobp_res.inc` / `iobp_init.inc`: CPU I/O-breakpoint handler, CPU/ownership
+  checks, ordered port-block packing, debug-register setup and rollback.
 - `pci_ch365.inc`: shared PCI BIOS discovery and CH365 BAR0 validation,
   command-register updates and rollback, independent of the selected backend.
 
@@ -78,6 +86,11 @@ Then run the TSR from `AUTOEXEC.BAT` or the command prompt:
 ```text
 PCIOPL3
 ```
+
+`/EMM` explicitly selects this default EMM386 backend, so `PCIOPL3 /EMM`
+is equivalent to `PCIOPL3`. It accepts the same `/L`, `/D`, `/W` and `/P`
+options described below. Explicit backend switches `/EMM`, `/VIA` and
+`/IOBP` are mutually exclusive.
 
 The driver finds CH365 devices (`4348:5049`) through PCI BIOS, reads BAR0,
 and enables PCI I/O decoding if necessary. If there is more than one CH365,
@@ -108,9 +121,9 @@ redirection:
 PCIOPL3 /L /W:2
 ```
 
-Use `/P:hhhh` in either EMM386 mode to replace the default port list. Port numbers
-are hexadecimal and must be in the range `0100h` through `FFFFh`; EMM386
-reserves lower ports.
+Use `/P:hhhh` in either EMM386 mode or with `/IOBP` to replace the default port
+list. Port numbers are hexadecimal and must be in the range `0100h` through
+`FFFFh`; EMM386 reserves lower ports, and `/IOBP` uses the same parser limits.
 The switch may be repeated up to 16 times. Each switch specifies exactly one
 I/O port:
 
@@ -132,8 +145,92 @@ switch is supplied, the driver uses `388h`, `389h`, `38Ah`, and `38Bh` in
 that order. `/D` cannot be combined with `/L`.
 
 The driver installs a private `INT 2Fh` presence check. Running `PCIOPL3`
-again while an instance is resident is rejected before any new EMM386 handler
+again while an instance is resident is rejected before any new backend
 is registered, regardless of the second command's mode or parameters.
+
+## CPU I/O breakpoints, without EMM386
+
+Boot DOS without EMM386, QEMM, Windows, a debugger or another I/O-breakpoint
+TSR, and run:
+
+```text
+PCIOPL3 /IOBP /W:1
+```
+
+`/D:n` selects the CH365 as usual. `/IOBP /L` adds only the wait cycles and
+does not require PCI BIOS or a CH365. `/IOBP` cannot be combined with `/EMM`
+or `/VIA`.
+
+The installer processes the deduplicated `/P` list in command-line order,
+without sorting it. At each position it takes the largest available block:
+
+- Four consecutive ascending ports, with the first address divisible by 4.
+- Otherwise two consecutive ascending ports, with an even first address.
+- Otherwise one port.
+
+At most four blocks fit in `DR0`-`DR3`. No unlisted ports are included to fill
+gaps. The default `388h`-`38Bh` list uses one block. Examples below abbreviate
+lists of individual `/P` switches; range syntax is not accepted:
+
+| Ports in `/P` order | Blocks | Result |
+| --- | --- | --- |
+| `388,389,38A,38B` | `388..38B` | 1 breakpoint |
+| `389,38A,38B,38C` | `389`, `38A..38B`, `38C` | 3 breakpoints |
+| `388,38A,389,38B` | four single ports | 4 breakpoints |
+| `220..227`, then `388..38F` | four aligned groups of four | 4 breakpoints |
+| `388,38A,38C,389,38B` | five single ports | rejected |
+
+Every port still maps to its position in the original list: with
+`/P:389 /P:38A /P:38B /P:38C`, the destinations are `BAR0+0..3` despite the
+three hardware blocks. Too many blocks are rejected before hardware changes,
+with the required count printed. Reordering `/P` can reduce the block count,
+but also changes the destination offsets. Choose the order deliberately.
+
+The installer checks real mode and CPUID support before accessing CR4 or the
+debug registers. It refuses any active hardware breakpoint or DR7 general-
+detect protection, saves the original CPU state, and hooks `INT 1` before
+enabling `CR4.DE` and I/O breakpoints. Unused DR0-DR3 registers are preserved.
+In CH365 mode, no source port may overlap its entire 256-byte BAR0 window;
+this also prevents the handler's own I/O from triggering itself.
+
+An I/O breakpoint occurs **after the original instruction has executed**.
+For `OUT DX,AL`, the handler forwards the saved byte to CH365. For `IN AL,DX`,
+it reads CH365 and replaces only AL in the saved EAX, so programs receive the
+physical YMF262 status. `/IOBP /L` performs only the delay: it never repeats
+the original read or write. Other hardware decoding the source ports still
+sees the original accesses, including any side effects. The driver does not
+disable other cards' legacy decoders.
+
+Only ordinary scalar byte `IN AL,DX` and `OUT DX,AL` are supported. Word,
+dword and string I/O (`INS`, `OUTS`, including `REP`) are unsupported. The
+handler preserves the interrupted context, acknowledges its own DR6 bits,
+and chains unrelated debug events. A simultaneous single-step event is
+chained after forwarding the I/O. It uses the interrupted stack and needs
+42 bytes including the CPU frame; nested monitored I/O from an NMI needs
+another such frame. It makes no BIOS/DOS calls.
+
+CPU register writes are read back. Setup failures restore the CPU state,
+the old `INT 1` vector, and any CH365 command-register change. If breakpoint
+enables cannot be cleared during rollback, the handler remains resident and
+the driver requests a reboot with errorlevel 8. Errorlevel 9 reports an
+unsupported CPU, occupied debug registers, too many blocks, BAR0 overlap,
+or a CPU setup failure with successful disarming. Errorlevel 7 means `/IOBP`
+was requested outside real mode; shared PCI errors use errorlevel 6.
+
+### Hardware validation
+
+1. Boot clean DOS on a CPU with DE, install `/IOBP /W:1`, and record the CH365
+   BAR0 and block count. A second installation must be rejected.
+2. Check AdLib detection and timer/status reads, sustained playback, and OPL3
+   bank switching/stereo. Measure the effect of the exception overhead,
+   especially on programs which poll status in tight loops.
+3. Check ordered and deliberately reordered `/P` lists, including a list
+   requiring five blocks. Only install a port mapping suitable for the card.
+4. Validate `/IOBP /L` separately on hardware decoding the original ports.
+5. Reboot before starting a debugger, loading a V86 manager, or switching
+   backends. Arbitrary DOS extenders are unsupported: they own the protected-
+   mode IDT and may overwrite CR4/debug registers. A real-mode `INT 1` hook
+   does not provide a protected-mode exception handler, so a game can crash.
 
 ## VIA hardware trap, without EMM386
 
@@ -186,7 +283,8 @@ cannot call freed memory, prints a reboot request and returns errorlevel 8.
 A separate warning reports failure to restore the CH365 command register.
 The other exit codes are 0 (installed), 1 (arguments), 3 (EMM386 required),
 4 (EMM386 rejected installation), 5 (already installed), 6 (PCI/device/setup
-failure), and 7 (`/VIA` requested outside real mode).
+failure), and 7 (`/VIA` or `/IOBP` requested outside real mode). `/IOBP` also
+uses code 9 for its CPU, ownership, port-block and setup checks.
 
 ### Hardware validation
 
@@ -210,6 +308,7 @@ After building, run the emulator tests with Python and Unicorn 2.x:
 ```text
 python -m pip install --target .test-deps unicorn==2.1.4
 python tests/test_driver.py
+python tests/test_iobp.py
 python tests/test_util.py
 ```
 
@@ -219,6 +318,14 @@ register/stack preservation, NMI chaining, PCI failures and rollback, and
 the existing EMM386 installation path. This does not emulate a VIA chipset's
 NMI latency, FM timers, or a real DOS extender/EMM386 monitor.
 
+The I/O-breakpoint tests execute the assembled installer and handler with
+modeled CPUID, CR4/debug registers, GD faults and post-instruction `#DB`
+delivery. They check ordered packing and alignment, all four breakpoint
+slots, original and forwarded I/O, read-result replacement, delays, legacy
+mode, context preservation, unrelated/combined debug events, nested NMI I/O,
+ownership checks and rollback. These models do not verify physical CPU
+breakpoint delivery or protected-mode compatibility.
+
 The utility tests assemble `util.inc` independently of the driver and check
 its documented register contracts, buffer bounds, numeric overflow and
 inputs longer than 255 bytes. They also require Open Watcom in `WATCOM`
@@ -226,8 +333,8 @@ inputs longer than 255 bytes. They also require Open Watcom in `WATCOM`
 
 ## Limitations
 
-- Neither backend implements unloading. Reboot to remove the TSR.
-- The default and `/L` modes require EMM386 4.46+; MS-DOS 6.2 and later
+- No backend implements unloading. Reboot to remove the TSR.
+- The default and plain `/L` modes require EMM386 4.46+; MS-DOS 6.2 and later
   versions satisfy this.
 - EMM386 has a documented bug for 32-bit I/O on trapped ports. OPL software
   should use normal byte `IN`/`OUT` instructions.
@@ -236,9 +343,18 @@ inputs longer than 255 bytes. They also require Open Watcom in `WATCOM`
 - `/VIA` supports FM writes, not arbitrary I/O-port virtualization or direct
   YMF262 status reads. It must be installed in real mode and is not a generic
   protected-mode NMI solution.
+- `/IOBP` requires DE, real mode and exclusive use of hardware breakpoints.
+  It cannot suppress the original I/O and does not support arbitrary DOS
+  extenders, debuggers, word/dword I/O or string I/O.
 
 ## Technical references
 
+- [Intel SDM Volume 3B](https://www.intel.com/content/dam/support/us/en/documents/processors/pentium4/sb/253669.pdf):
+  sections 18.2.4-18.2.5 (DR7 and aligned breakpoint ranges), 18.3.1.2
+  (I/O traps after instruction completion), and 18.3.1.3 (general detect).
+- [TNDYBP](https://github.com/wbcbz7/TNDYBP): inspiration for using CPU I/O
+  breakpoints in real DOS. PCI-OPL3 implements its own handler and installer;
+  no TNDYBP source code is included.
 - Ralf Brown's Interrupt List: `INT 2Fh AX=4A15h`, install EMM386 I/O
   virtualization handler.
 - Ralf Brown's Interrupt List: EMM386 I/O dispatch table and handler calling

@@ -307,10 +307,13 @@ class DriverTests(unittest.TestCase):
 
     def test_bad_arguments_have_no_side_effects(self):
         for args in ("/V", "/VI", "/VIAX", "/VIA:1", "/VIA /L", "/L /VIA",
-                     "/VIA /P:388", "/P:388 /VIA", "/VIA /W:256", "/VIA /D:0 /D:1"):
+                     "/VIA /P:388", "/P:388 /VIA", "/VIA /W:256", "/VIA /D:0 /D:1",
+                     "/E", "/EM", "/EMMX", "/EMM:1", "/EMM /VIA", "/VIA /EMM",
+                     "/EMM /IOBP", "/IOBP /EMM"):
             with self.subTest(args=args):
                 m = Machine().install(args)
                 self.assertEqual(m.exit_code, 1, m.output)
+                self.assertEqual(m.accesses, [])
                 self.assertEqual(m.writes, [])
                 self.assertEqual(m.vector(2), OLD_NMI)
 
@@ -411,12 +414,18 @@ class DriverTests(unittest.TestCase):
         self.assertIn(("out", BASE + 1, 1, 0xAB), m.invoke_nmi())
 
     def test_default_still_requires_emm386(self):
-        m = Machine().install("")
-        self.assertEqual(m.exit_code, 3, m.output)
-        self.assertEqual(m.writes, [])
+        for args in ("", "/EMM"):
+            with self.subTest(args=args):
+                m = Machine().install(args)
+                self.assertEqual(m.exit_code, 3, m.output)
+                self.assertEqual(m.writes, [])
 
     def test_emm386_redirect_and_legacy_regression(self):
         for args, ports in (("", [0x388, 0x389, 0x38A, 0x38B]),
+                            ("/EMM", [0x388, 0x389, 0x38A, 0x38B]),
+                            ("/EMM /EMM", [0x388, 0x389, 0x38A, 0x38B]),
+                            ("-eMm /D:0 /W:0 /P:38A /P:388", [0x38A, 0x388]),
+                            ("/EMM /L /P:220 /P:221 /P:220", [0x220, 0x221]),
                             ("/L /P:220 /P:221 /P:220", [0x220, 0x221]),
                             ("/P:38A /P:388 /W:2", [0x38A, 0x388])):
             with self.subTest(args=args):
@@ -442,6 +451,8 @@ class DriverTests(unittest.TestCase):
 
     def test_emm386_read_write_handler_regression(self):
         for args, source, target in (("", 0x388, BASE), ("", 0x38B, BASE + 3),
+                                     ("/EMM", 0x388, BASE),
+                                     ("/EMM /L", 0x38B, 0x38B),
                                      ("/L", 0x38B, 0x38B),
                                      ("/P:38A /P:388", 0x388, BASE + 1)):
             with self.subTest(args=args, source=source):
