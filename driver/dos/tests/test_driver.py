@@ -17,6 +17,7 @@ from unicorn.x86_const import *
 
 CH365, AUDIO, BRIDGE = 0x10, 0x85, 0x80
 BASE, LATCH = 0xC000, 0xD000
+COUNTER = BASE + 0xFC
 OLD_NMI = (0x20, 0x9000)
 
 
@@ -43,6 +44,11 @@ class Machine:
         self.output = ""
         self.writes = []
         self.io = []
+        # Model elapsed PCI clocks, not CPU instruction timing. Each I/O costs
+        # 16 clocks; CH365's independent counter ticks once per 128 clocks.
+        self.pci_cycles = 0
+        self.io_cycles = []
+        self.counter_read = lambda cycles: (cycles // 128) & 255
         self.events = {}
         self.fail = lambda operation, bdf, offset, count: None
         self.accesses = []
@@ -92,10 +98,20 @@ class Machine:
 
     def in_port(self, uc, port, size, data):
         self.io.append(("in", port, size))
+        self.pci_cycles += 16
+        self.io_cycles.append(self.pci_cycles)
+        for config in self.config.values():
+            if struct.unpack_from("<HH", config) == (0x4348, 0x5049):
+                bar = struct.unpack_from("<I", config, 0x10)[0] & ~3
+                if port == bar + 0xFC:
+                    assert size == 1, "CH365 counter is byte-sized"
+                    return self.counter_read(self.pci_cycles) if config[4] & 1 else 0xFF
         return self.events.get(port, 0x10)
 
     def out_port(self, uc, port, size, value, data):
         self.io.append(("out", port, size, value))
+        self.pci_cycles += 16
+        self.io_cycles.append(self.pci_cycles)
 
     def interrupt(self, uc, number, data):
         ax = self.r(UC_X86_REG_AX)
@@ -210,6 +226,7 @@ class Machine:
     def invoke_nmi(self, status=1, index=0x20, value=0xAB):
         self.events = {LATCH: status, LATCH + 2: index, LATCH + 1: value}
         self.io.clear()
+        self.io_cycles.clear()
         registers = {
             UC_X86_REG_EAX: 0x87654321, UC_X86_REG_EBX: 0xFEDCBA98,
             UC_X86_REG_ECX: 0x76543210, UC_X86_REG_EDX: 0x89ABCDEF,
@@ -242,6 +259,7 @@ class Machine:
         entries = struct.unpack("<" + "HH" * count, self.uc.mem_read(0x10000 + table, count * 4))
         handler = dict(zip(entries[::2], entries[1::2]))[source]
         self.io.clear()
+        self.io_cycles.clear()
         before = {UC_X86_REG_EAX: 0x12345600 | value, UC_X86_REG_EBX: 0x76543210,
                   UC_X86_REG_ECX: 4 if output else 0, UC_X86_REG_EDX: 0x87650000 | source}
         for reg, initial in before.items():
@@ -264,6 +282,16 @@ class Machine:
 
 
 class DriverTests(unittest.TestCase):
+    def assert_via_write_spacing(self, m, base=BASE):
+        writes = [i for i, event in enumerate(m.io) if event[0] == "out"]
+        self.assertEqual(len(writes), 2)
+        # Address -> data and data -> return both need a complete counter
+        # period, including when the first tick occurs immediately after IN.
+        for start, end in zip(writes, writes[1:] + [len(m.io)]):
+            end_cycles = m.io_cycles[end] if end < len(m.io) else m.pci_cycles
+            self.assertGreaterEqual(end_cycles - m.io_cycles[start], 128)
+            self.assertIn(("in", base + 0xFC, 1), m.io[start + 1:end])
+
     def test_chipset_families_and_revisions(self):
         for bridge, revision in ((0x686, 0), (0x686, 0x10), (0x686, 0x20),
                                  (0x686, 0x40), (0x8231, 0x10)):
@@ -283,13 +311,73 @@ class DriverTests(unittest.TestCase):
             for bank, index, value in ((1, 0x20, 0xAB), (2, 5, 1), (1, 0x40, 0), (2, 0xFF, 0xFF)):
                 with self.subTest(wait=wait, bank=bank, index=index, value=value):
                     io = m.invoke_nmi(bank, index, value)
+                    self.assert_via_write_spacing(m)
                     port = BASE + (bank - 1) * 2
-                    self.assertEqual(io, [("in", LATCH, 1), ("in", LATCH + 2, 1),
+                    ordinary_io = [event for event in io if event != ("in", COUNTER, 1)]
+                    self.assertEqual(ordinary_io, [("in", LATCH, 1), ("in", LATCH + 2, 1),
                                           ("in", LATCH + 1, 1), ("out", port, 1, index)]
                                      + [("in", 0x61, 1)] * wait
                                      + [("out", port + 1, 1, value)]
                                      + [("in", 0x61, 1)] * wait)
             self.assertEqual(m.old_nmi_calls, 0)
+
+    def test_via_counter_phase_and_wraparound(self):
+        for initial in (0, 254, 255):
+            for phase in (0, 1, 15, 16, 111, 112, 126, 127):
+                with self.subTest(initial=initial, phase=phase):
+                    m = Machine().install("/VIA /W:0")
+                    m.pci_cycles = initial * 128 + phase
+                    for bank in (1, 2):
+                        m.invoke_nmi(bank, 0x20, 0xAB)
+                        self.assert_via_write_spacing(m)
+                        self.assertNotIn(("in", 0x61, 1), m.io)
+
+    def test_via_counter_preflight_failure_rolls_back(self):
+        readers = (
+            lambda cycles: 0,
+            lambda cycles: 0xFF,  # missing register/open bus
+            lambda cycles: min(cycles // 128, 1),  # moves only once, then stops
+        )
+        for reader in readers:
+            for command in (0, 1):
+                with self.subTest(reader=readers.index(reader), command=command):
+                    m = Machine()
+                    m.config[CH365][4] = command
+                    original = {k: bytes(v) for k, v in m.config.items()}
+                    m.counter_read = reader
+                    m.install("/VIA /W:255")
+                    self.assertEqual(m.exit_code, 6, m.output)
+                    self.assertIn("timing counter is not advancing", m.output)
+                    self.assertFalse(m.resident)
+                    self.assertEqual({k: bytes(v) for k, v in m.config.items()}, original)
+                    self.assertEqual(m.vector(2), OLD_NMI)
+                    self.assertEqual(m.vector(0x2F), (0x40, 0x9000))
+                    self.assertFalse(any(bdf == AUDIO for bdf, _, _ in m.writes))
+                    self.assertTrue(m.io)
+                    self.assertTrue(all(event == ("in", COUNTER, 1) for event in m.io))
+                    self.assertLessEqual(len(m.io), 257)
+
+    def test_via_counter_stall_does_not_hang_nmi_or_resume_writes(self):
+        for fail_after in (1, 2):
+            with self.subTest(fail_after=fail_after):
+                m = Machine().install("/VIA /W:0")
+                def stop_counter(cycles):
+                    writes = sum(event[0] == "out" for event in m.io)
+                    return 0xFF if writes >= fail_after else (cycles // 128) & 255
+                m.counter_read = stop_counter
+                m.invoke_nmi(2, 5, 1)  # also checks all registers/stack/flags
+                writes = [event for event in m.io if event[0] == "out"]
+                self.assertEqual(writes, [("out", BASE + 2, 1, 5),
+                                          ("out", BASE + 3, 1, 1)][:fail_after])
+                self.assertLessEqual(m.io.count(("in", COUNTER, 1)), 514)
+                # Even recovery cannot resume a partly delivered stream.
+                m.counter_read = lambda cycles: (cycles // 128) & 255
+                for bank in (1, 2):
+                    self.assertEqual(m.invoke_nmi(bank),
+                                     [("in", LATCH, 1), ("in", LATCH + 2, 1),
+                                      ("in", LATCH + 1, 1)])
+                self.assertEqual(m.invoke_nmi(0), [("in", LATCH, 1)])
+                self.assertEqual(m.old_nmi_calls, 1)
 
     def test_unrelated_nmis_chain_without_writes(self):
         m = Machine().install()
@@ -304,6 +392,22 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(m.exit_code, 0, m.output)
         self.assertEqual(m.config[0x18][4], 1)
         self.assertEqual(m.config[CH365][4], 0)
+        self.assertTrue(m.io)
+        self.assertTrue(all(event == ("in", 0xE0FC, 1) for event in m.io))
+        m.invoke_nmi(2, 5, 1)
+        self.assert_via_write_spacing(m, base=0xE000)
+        self.assertEqual([event for event in m.io if event[0] == "out"],
+                         [("out", 0xE002, 1, 5), ("out", 0xE003, 1, 1)])
+
+    def test_emm_zero_wait_does_not_require_ch365_counter(self):
+        m = Machine(protected=True)
+        m.counter_read = lambda cycles: 0xFF
+        m.install("/EMM /W:0")
+        self.assertEqual(m.exit_code, 0, m.output)
+        self.assertEqual(m.io, [])
+        self.assertEqual(m.invoke_emm_io(0x388, True), [("out", BASE, 1, 0xAB)])
+        m.events[BASE] = 0x5A
+        self.assertEqual(m.invoke_emm_io(0x388, False), [("in", BASE, 1)])
 
     def test_bad_arguments_have_no_side_effects(self):
         for args in ("/V", "/VI", "/VIAX", "/VIA:1", "/VIA /L", "/L /VIA",

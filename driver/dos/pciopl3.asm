@@ -73,7 +73,7 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.3',13,10,'$'
+banner db 'PCI-OPL3 driver 0.4',13,10,'$'
 usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
       db '       PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10

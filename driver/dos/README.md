@@ -248,6 +248,26 @@ each physical index/data write:
 PCIOPL3 /VIA /D:0 /W:2
 ```
 
+VIA reconstructs each index/data pair inside one NMI, so the program's
+original delay between those writes does not reach the physical YMF262.
+The handler therefore always waits on CH365's hardware counter at `BAR0+FCh`
+after **each** physical index or data write, including with `/W:0`. The byte
+counter increments every 128 PCI clocks (3.84 us at 33.3 MHz). Waiting for
+an unsigned modulo-256 difference of at least two accounts for the unknown
+initial phase and gives at least one full tick: about 3.84-7.68 us, plus
+I/O/polling overhead, at 33.3 MHz. Even at CH365's maximum 40 MHz PCI clock,
+the minimum is 3.2 us, above YMF262's required 32 master clocks (about
+2.23 us at 14.32 MHz). `/W:n` adds its port `61h` reads after this mandatory
+delay. EMM386 and I/O-breakpoint timing is unchanged.
+
+The installer checks the counter after enabling CH365 I/O decoding and
+before hooking or arming the VIA trap. A counter that does not advance by
+two counts within 256 polls rejects installation with errorlevel 6 and
+restores any CH365 command-register change. Runtime waits have the same
+bound. On timeout, the NMI handler stops forwarding further FM writes until
+reboot, while still draining VIA events and chaining unrelated NMIs. It
+does not continue with an unverified delay or wait forever inside NMI.
+
 `/VIA` cannot be combined with `/L` or `/P`. The hardware decode is fixed at
 `388h`-`38Bh`. The card must not also claim these addresses through its own
 legacy decoder; this driver does not reconfigure the card's PLD or jumpers.
@@ -293,6 +313,9 @@ uses code 9 for its CPU, ownership, port-block and setup checks.
    already installed.
 2. Use an AdLib test/player to check detection, register writes and sustained
    playback, then an OPL3 test that exercises both banks and stereo output.
+   Compare `/VIA /W:0` and `/VIA /W:1` across separate clean boots. Verify
+   the physical index-to-data and data-to-next-index intervals on the card;
+   both must meet the YMF262 minimum even with `/W:0`.
 3. Check games that use OPL timer/status reads separately. `/VIA` forwards
    writes only: reads are answered by VIA's legacy FM logic, not by the
    physical YMF262. Increasing `/W` does not change that behavior.
@@ -312,8 +335,11 @@ python tests/test_iobp.py
 python tests/test_util.py
 ```
 
-The tests execute `pciopl3.com` with modeled DOS/PCI BIOS calls and VIA latch
-values. They cover chipset discovery, argument validation, both OPL banks,
+The tests execute `pciopl3.com` with modeled DOS/PCI BIOS calls, VIA latch
+values and a CH365 counter driven by modeled elapsed PCI clocks. They cover
+counter phase and wraparound, mandatory spacing with `/W:0`, stalled-counter
+installation rollback and bounded NMI failure handling, the selected card's
+counter port, chipset discovery, argument validation, both OPL banks,
 register/stack preservation, NMI chaining, PCI failures and rollback, and
 the existing EMM386 installation path. This does not emulate a VIA chipset's
 NMI latency, FM timers, or a real DOS extender/EMM386 monitor.
@@ -361,6 +387,11 @@ inputs longer than 255 bytes. They also require Open Watcom in `WATCOM`
   convention (tables 02815 and 02816).
 - [WCH CH36x driver](https://github.com/WCHSoftGroup/ch36x_linux): CH365 PCI IDs
   and BAR0 I/O space.
+- [CH365 data sheet](https://bitsavers.org/components/wch/_dataSheets/CH365DS1.PDF):
+  counter at I/O offset `FCh` (page 6), maximum PCI clock (page 10), and the
+  128-clock counter period (section 9.8.1, pages 18-19).
+- [YMF262 data sheet, November 1994](https://www.bitsavers.org/components/yamaha/YMF262_199411.pdf):
+  minimum 32-master-clock delays after address and data writes (page 4).
 - PCI BIOS: `INT 1Ah AX=B101h/B102h` (presence/device lookup),
   `B10Ah` (read BAR0), `B109h/B10Ch` (read/write command register).
 - [VIA VT8231 data sheet, revision 2.32](https://www.bitsavers.org/components/viaTechnologies/VT8231_South_Bridge_rev_2.32_20040510.pdf):

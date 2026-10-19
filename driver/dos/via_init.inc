@@ -14,6 +14,7 @@ msg_via_bridge db 'Error: VIA audio must be function 5 of a 0686h or 8231h bridg
 msg_via_bios db 'Error: enable onboard audio and PCI I/O resources in BIOS first.',13,10,'$'
 msg_via_bar db 'Error: VIA FM BAR1 must be assigned below 64 KiB, without I/O overlap.',13,10,'$'
 msg_via_busy db 'Error: VIA FM trap is already active; remove the other FM TSR first.',13,10,'$'
+msg_via_counter db 'Error: CH365 timing counter is not advancing; VIA trap not installed.',13,10,'$'
 msg_via_ok db 'VIA NMI mode; south bridge: $'
 msg_via_base db '; FM trap BAR1: $'
 msg_via_failed db 'Error: VIA FM trap setup failed; original settings restored.',13,10,'$'
@@ -252,6 +253,8 @@ install_via:
     jc pci_install_failed
     call enable_ch365
     jc pci_install_failed
+    call via_counter_wait        ; needs CH365 I/O decoding, before hooking NMI
+    jc via_counter_unavailable
     call hook_via_nmi
     call arm_via
     jc via_arm_failed
@@ -266,6 +269,10 @@ install_via:
     mov dx, offset msg_ok_b
     call print_dollar
     jmp installation_ready
+
+via_counter_unavailable:
+    mov dx, offset msg_via_counter
+    jmp pci_install_failed       ; restore CH365 command; VIA is untouched
 
 via_wrong_mode:
     mov dx, offset msg_via_real

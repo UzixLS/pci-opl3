@@ -1,8 +1,12 @@
 ; VIA 686/A/B and 8231 FM-write trap. This code is original to PCI-OPL3;
 ; register definitions follow the VIA south-bridge data sheets.
 ; Only these data and the handler survive DOS AH=31h.
+VIA_COUNTER_OFFSET equ 0FCh
+VIA_COUNTER_POLLS equ 256
+
 old_int2 dd 0
 via_trap_base dw 0
+via_counter_failed db 0
 via_saved_eax dd 0
 via_saved_esp dd 0
 via_saved_ss dw 0
@@ -14,6 +18,35 @@ via_saved_ss dw 0
 align 2
 via_stack db 128 dup (0)
 via_stack_top label byte
+
+; CH365's free-running byte counter advances every 128 PCI clocks (3.84 us
+; at 33.3 MHz). A delta of TWO guarantees at least one complete tick despite
+; the unknown initial phase: enough for YMF262's 32 master clocks (~2.23 us)
+; even at CH365's maximum 40 MHz PCI clock (one tick = 3.2 us).
+; Sample after the write, subtract modulo 256, and bound polling so a dead
+; counter cannot lock up NMI. CF=1 on timeout. Preserves AX (including the
+; pending data in AH) and BX; clobbers CX, DX and flags. Also used at install.
+via_counter_wait proc near
+    push ax
+    mov dx, word ptr cs:[bar0]
+    add dx, VIA_COUNTER_OFFSET
+    in al, dx
+    mov ah, al
+    mov cx, VIA_COUNTER_POLLS
+via_counter_poll:
+    in al, dx
+    sub al, ah
+    cmp al, 2
+    jae short via_counter_ready
+    loop via_counter_poll
+    stc
+    pop ax
+    ret
+via_counter_ready:
+    clc
+    pop ax
+    ret
+via_counter_wait endp
 
 via_nmi proc far
     cli
@@ -31,9 +64,9 @@ via_nmi proc far
     in al, dx
     and al, 3
     cmp al, 1
-    jb short via_nmi_chain
+    jb via_nmi_chain
     cmp al, 2
-    ja short via_nmi_chain        ; 0 and 3 are not valid FM-write events
+    ja via_nmi_chain              ; 0 and 3 are not valid FM-write events
 
     movzx bx, al
     dec bx
@@ -44,16 +77,26 @@ via_nmi proc far
     mov ah, al
     dec dx
     in al, dx
+    cmp byte ptr cs:[via_counter_failed], 0
+    jne short via_nmi_done       ; drain the latch, but stop unsafe writes
     xchg al, ah                  ; AL=index, AH=data; io_wait preserves AH
     mov dx, bx
     out dx, al
+    call via_counter_wait        ; required even with /W:0: guest pause is lost
+    jc short via_nmi_timer_failed
     call io_wait
     mov al, ah
     mov dx, bx
     inc dx
     out dx, al
+    call via_counter_wait        ; also protect the next register write
+    jc short via_nmi_timer_failed
     call io_wait
+    jmp short via_nmi_done
 
+via_nmi_timer_failed:
+    mov byte ptr cs:[via_counter_failed], 1 ; remain stopped until reboot
+via_nmi_done:
     pop edx
     pop ecx
     pop ebx
