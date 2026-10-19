@@ -13,9 +13,9 @@ slow I/O cycles without relying on a CPU-speed-dependent delay loop.
 
 The optional `/VIA` mode uses the hardware FM-write trap in VIA VT82C686,
 VT82C686A, VT82C686B and VT8231 south bridges. It forwards OPL register writes
-through an NMI handler and does not need EMM386. This is an experimental
-hardware backend: the assembled driver has emulator tests, but has not yet
-been validated on a physical board.
+through an NMI handler and does not need EMM386. Hardware testing has been
+reported successful with Doom and Duke Nukem 3D without EMM386, and operation
+with EMM386 loaded has also been confirmed on the tested system.
 
 The optional `/IOBP` mode uses CPU Debug Extensions and a real-mode `INT 1`
 handler to forward byte reads and writes. It needs neither EMM386 nor a VIA
@@ -25,7 +25,9 @@ chipset. This backend also has emulator tests and awaits physical validation.
 
 - Intel 486 or newer
 - Real DOS with Microsoft EMM386 v4.46 or newer active for the default and
-  `/L` modes; true real mode without a V86 manager for `/VIA` or `/IOBP`
+  `/L` modes; true real mode without a V86 manager for `/IOBP`
+- For `/VIA`, a DOS environment that delivers VIA NMIs to the installed
+  DOS `INT 02h` handler; EMM386 is not required or rejected at installation
 - CPU Debug Extensions (`CPUID.01h:EDX.DE`, normally Pentium/AMD K5 or newer)
   for `/IOBP`; ordinary 386/486 CPUs cannot use this backend
 - PCI BIOS and a CH365 with an assigned I/O BAR0 below 64 KiB, except with `/L`
@@ -263,14 +265,21 @@ was requested outside real mode; shared PCI errors use errorlevel 6.
    mode IDT and may overwrite CR4/debug registers. A real-mode `INT 1` hook
    does not provide a protected-mode exception handler, so a game can crash.
 
-## VIA hardware trap, without EMM386
+## VIA hardware trap
 
-Boot DOS without EMM386, QEMM or Windows, enable onboard audio in the BIOS,
-and run:
+Boot DOS, enable onboard audio in the BIOS, and run:
 
 ```text
 PCIOPL3 /VIA
 ```
+
+The installer accepts both real mode and DOS V86 environments such as
+EMM386. It uses the VIA hardware trap rather than EMM386's I/O virtualization
+API. Operation with EMM386 loaded has been confirmed on hardware. The monitor
+must deliver NMIs to the installed DOS `INT 02h` handler and permit the
+handler's port accesses; QEMM and other monitor configurations still need
+validation. `/VIA /EMM` remains invalid: these select different backends,
+while loading EMM386 in `CONFIG.SYS` does not select a backend.
 
 `/D:n` selects the CH365 as usual and `/W:n` sets the extra wait cycles after
 each physical index/data write:
@@ -334,7 +343,7 @@ cannot call freed memory, prints a reboot request and returns errorlevel 8.
 A separate warning reports failure to restore the CH365 command register.
 The other exit codes are 0 (installed), 1 (arguments), 3 (EMM386 required),
 4 (EMM386 rejected installation), 5 (already installed), 6 (PCI/device/setup
-failure), and 7 (`/VIA` or `/IOBP` requested outside real mode). `/IOBP` also
+failure), and 7 (`/IOBP` requested outside real mode). `/IOBP` also
 uses code 9 for its CPU, ownership, port-block and setup checks.
 
 ### Hardware validation
@@ -350,9 +359,10 @@ uses code 9 for its CPU, ownership, port-block and setup checks.
 3. Check games that use OPL timer/status reads separately. `/VIA` forwards
    writes only: reads are answered by VIA's legacy FM logic, not by the
    physical YMF262. Increasing `/W` does not change that behavior.
-4. Test protected-mode games separately. Their extenders own the protected-
-   mode IDT; installing a real-mode NMI vector does not ensure those NMIs
-   reach this handler. Support for arbitrary extenders is not implemented.
+4. Doom and Duke Nukem 3D have been reported working without EMM386, and
+   operation with EMM386 loaded has also been confirmed. Test other games
+   and monitor configurations separately: their extenders or V86 monitor
+   must deliver NMIs to this handler.
 5. Reboot before switching backends or loading another VIA audio/FM driver.
 
 ## Software verification
@@ -401,8 +411,9 @@ inputs longer than 255 bytes. They also require Open Watcom in `WATCOM`
 - DOS extenders which leave EMM386/VCPI and take control of protected mode can
   bypass this V86 I/O handler.
 - `/VIA` supports FM writes, not arbitrary I/O-port virtualization or direct
-  YMF262 status reads. It must be installed in real mode and is not a generic
-  protected-mode NMI solution.
+  YMF262 status reads. It relies on the extender or V86 monitor to deliver
+  NMIs to its DOS handler. EMM386 operation has been confirmed on the tested
+  system; QEMM and other monitor configurations remain unverified.
 - `/IOBP` requires DE, real mode and exclusive use of hardware breakpoints.
   It cannot suppress the original I/O and does not support arbitrary DOS
   extenders, debuggers, word/dword I/O or string I/O.

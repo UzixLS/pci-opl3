@@ -8,7 +8,6 @@ via_original48 db 0
 via_expected db 0
 via_register dw 0
 
-msg_via_real db 'Error: /VIA requires real mode. Boot DOS without EMM386/QEMM/Windows.',13,10,'$'
 msg_via_missing db 'Error: one enabled VIA 1106:3058 audio function is required.',13,10,'$'
 msg_via_bridge db 'Error: VIA audio must be function 5 of a 0686h or 8231h bridge.',13,10,'$'
 msg_via_bios db 'Error: enable onboard audio and PCI I/O resources in BIOS first.',13,10,'$'
@@ -245,9 +244,8 @@ restore_via endp
 
 install_via:
     mov word ptr [resident_limit], offset resident_end
-    smsw ax
-    test al, 1
-    jnz via_wrong_mode
+    ; PE is also set for DOS under a V86 monitor. Allow installation there;
+    ; runtime NMI delivery to the DOS vector depends on the monitor.
     call prepare_via
     jc pci_install_failed
     call enable_ch365
@@ -272,12 +270,6 @@ install_via:
 via_counter_unavailable:
     mov dx, offset msg_via_counter
     jmp pci_install_failed       ; restore CH365 command; VIA is untouched
-
-via_wrong_mode:
-    mov dx, offset msg_via_real
-    call print_dollar
-    mov ax, 4C07h
-    int 21h
 
 via_arm_failed:
     call restore_via

@@ -445,18 +445,37 @@ class DriverTests(unittest.TestCase):
                 self.assertEqual(m.writes, [])
                 self.assertEqual(m.vector(2), OLD_NMI)
 
-    def test_real_mode_and_duplicate_guards(self):
-        m = Machine(protected=True).install()
-        self.assertEqual(m.exit_code, 7, m.output)
-        self.assertEqual(m.writes, [])
-        self.assertLess(m.output.index("CH365 index: 0; BAR0: C000"),
-                        m.output.index("Error: /VIA requires real mode"))
-        m = Machine()
-        m.installed = True
-        m.install()
-        self.assertEqual(m.exit_code, 5)
-        self.assertEqual(m.accesses, [])
-        self.assertEqual(m.pci_calls, [])
+    def test_via_accepts_real_and_v86_status_without_emm_io_api(self):
+        # Only SMSW status is modeled, not actual EMM386 NMI reflection.
+        # Exercise the retained handler as well.
+        for protected in (False, True):
+            with self.subTest(protected=protected):
+                m = Machine(protected=protected)
+                m.emm_accept = False  # VIA must not use EMM386's I/O API.
+                m.install()
+                self.assertEqual(m.exit_code, 0, m.output)
+                self.assertTrue(m.resident)
+                self.assertEqual(m.config[AUDIO][0x42], 0x1D)
+                self.assertEqual(m.config[AUDIO][0x48], 0xA2)
+                self.assertEqual(m.config[CH365][4], 1)
+                self.assertEqual(m.emm_checks, 0)
+                self.assertIsNone(m.emm_table)
+                for bank in (1, 2):
+                    io = m.invoke_nmi(bank, 0x20, 0xAB)
+                    port = BASE + (bank - 1) * 2
+                    self.assertEqual([event for event in io if event[0] == "out"],
+                                     [("out", port, 1, 0x20), ("out", port + 1, 1, 0xAB)])
+                    self.assert_via_write_spacing(m)
+
+    def test_via_duplicate_guard(self):
+        for protected in (False, True):
+            with self.subTest(protected=protected):
+                m = Machine(protected=protected)
+                m.installed = True
+                m.install()
+                self.assertEqual(m.exit_code, 5)
+                self.assertEqual(m.accesses, [])
+                self.assertEqual(m.pci_calls, [])
 
     def test_numeric_argument_limits(self):
         for args in ("/W:", "/W:256", "/W:65535", "/W:65536", "/W:99999",

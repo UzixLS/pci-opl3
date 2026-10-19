@@ -77,13 +77,13 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.7',13,10,'$'
+banner db 'PCI-OPL3 driver 0.8',13,10,'$'
 usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
       db '       PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '  Default: redirect 388h-38Bh to CH365 PCI BAR0+0..3',13,10
       db '  /EMM     Microsoft EMM386 v4.46+ I/O virtualization (default)',13,10
-      db '  /VIA     VIA 686/A/B or 8231 FM trap via NMI; no EMM386',13,10
+      db '  /VIA     VIA 686/A/B or 8231 FM trap via NMI',13,10
       db '  /IOBP    CPU I/O breakpoints; real mode, Pentium-class DE required',13,10
       db '  /L       legacy mode: IO wait cycles only, no PCI redirect',13,10
       db '  /D:n     CH365 index (0..255); required if more than one',13,10
