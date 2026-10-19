@@ -100,6 +100,18 @@ via_nmi_done:
     pop edx
     pop ecx
     pop ebx
+    ; Match VIAFMTSR's BX workaround for Duke Nukem 3D 1.3D on VIA.
+    ; Apply only after successful FM forwarding; unrelated NMIs and
+    ; counter failures preserve the original registers.
+    cmp byte ptr cs:[via_counter_failed], 0
+    jne short via_nmi_bx_done
+    cmp bx, 0388h
+    je short via_nmi_bx_adjust
+    cmp bx, 0389h
+    jne short via_nmi_bx_done
+via_nmi_bx_adjust:
+    mov bx, 0010h                ; preserve the high word of EBX
+via_nmi_bx_done:
     mov eax, dword ptr cs:[via_saved_esp]
     mov ss, word ptr cs:[via_saved_ss]
     mov esp, eax

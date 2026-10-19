@@ -223,12 +223,13 @@ class Machine:
             self.uc.mem_write(self.resident_end, b"\xCC" * (end - self.resident_end))
         return self
 
-    def invoke_nmi(self, status=1, index=0x20, value=0xAB):
+    def invoke_nmi(self, status=1, index=0x20, value=0xAB,
+                   ebx=0xFEDCBA98, expected_ebx=None):
         self.events = {LATCH: status, LATCH + 2: index, LATCH + 1: value}
         self.io.clear()
         self.io_cycles.clear()
         registers = {
-            UC_X86_REG_EAX: 0x87654321, UC_X86_REG_EBX: 0xFEDCBA98,
+            UC_X86_REG_EAX: 0x87654321, UC_X86_REG_EBX: ebx,
             UC_X86_REG_ECX: 0x76543210, UC_X86_REG_EDX: 0x89ABCDEF,
             UC_X86_REG_ESI: 0x11223344, UC_X86_REG_EDI: 0x55667788,
             UC_X86_REG_EBP: 0x99887766, UC_X86_REG_ESP: 0x1234F000,
@@ -249,6 +250,8 @@ class Machine:
         self.uc.emu_start(segment * 16 + offset, 0x200000, count=10000)
         assert self.r(UC_X86_REG_CS) == 0x8000
         assert self.r(UC_X86_REG_IP) == 0x120
+        if expected_ebx is not None:
+            registers[UC_X86_REG_EBX] = expected_ebx
         for reg, initial in registers.items():
             assert self.r(reg) == initial, (reg, hex(self.r(reg)), hex(initial))
         assert self.r(UC_X86_REG_EFLAGS) & 0xFFFF == flags
@@ -332,6 +335,20 @@ class DriverTests(unittest.TestCase):
                         self.assert_via_write_spacing(m)
                         self.assertNotIn(("in", 0x61, 1), m.io)
 
+    def test_via_bx_compatibility_preserves_other_context(self):
+        for wait in (0, 1, 255):
+            m = Machine().install(f"/VIA /W:{wait}")
+            for status in (1, 2, 0xFD, 0xFE):
+                for bx in (0x388, 0x389, 0x12340388, 0xABCD0389,
+                           0x387, 0x38A, 0x38B, 27, 0xFEDCBA98):
+                    with self.subTest(wait=wait, status=status, ebx=hex(bx)):
+                        expected = ((bx & 0xFFFF0000) | 0x10
+                                    if (bx & 0xFFFF) in (0x388, 0x389) else bx)
+                        m.invoke_nmi(status, ebx=bx, expected_ebx=expected)
+                        self.assert_via_write_spacing(m)
+            for status in (0, 3, 0xFC, 0xFF):
+                m.invoke_nmi(status, ebx=0x12340388)
+
     def test_via_counter_preflight_failure_rolls_back(self):
         readers = (
             lambda cycles: 0,
@@ -365,7 +382,7 @@ class DriverTests(unittest.TestCase):
                     writes = sum(event[0] == "out" for event in m.io)
                     return 0xFF if writes >= fail_after else (cycles // 128) & 255
                 m.counter_read = stop_counter
-                m.invoke_nmi(2, 5, 1)  # also checks all registers/stack/flags
+                m.invoke_nmi(2, 5, 1, ebx=0x12340388)  # no BX change on failure
                 writes = [event for event in m.io if event[0] == "out"]
                 self.assertEqual(writes, [("out", BASE + 2, 1, 5),
                                           ("out", BASE + 3, 1, 1)][:fail_after])
@@ -373,7 +390,7 @@ class DriverTests(unittest.TestCase):
                 # Even recovery cannot resume a partly delivered stream.
                 m.counter_read = lambda cycles: (cycles // 128) & 255
                 for bank in (1, 2):
-                    self.assertEqual(m.invoke_nmi(bank),
+                    self.assertEqual(m.invoke_nmi(bank, ebx=0xABCD0389),
                                      [("in", LATCH, 1), ("in", LATCH + 2, 1),
                                       ("in", LATCH + 1, 1)])
                 self.assertEqual(m.invoke_nmi(0), [("in", LATCH, 1)])
