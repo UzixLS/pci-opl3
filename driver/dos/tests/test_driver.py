@@ -52,6 +52,10 @@ class Machine:
         self.events = {}
         self.fail = lambda operation, bdf, offset, count: None
         self.accesses = []
+        self.pci_calls = []
+        self.pci_present = True
+        self.emm_signature = 0x84A5
+        self.emm_checks = 0
         self.exit_code = None
         self.resident = False
         self.resident_end = None
@@ -141,10 +145,12 @@ class Machine:
             else:
                 raise AssertionError(f"unexpected DOS call {ax:04x}")
         elif number == 0x1A:
+            self.pci_calls.append(ax)
             self.pci(ax)
         elif number == 0x67:
             assert ax == 0xFFA5
-            self.w(UC_X86_REG_AX, 0x84A5)
+            self.emm_checks += 1
+            self.w(UC_X86_REG_AX, self.emm_signature)
         elif number == 0x2F:
             if ax == 0xD7F0:
                 if self.installed:
@@ -162,7 +168,8 @@ class Machine:
         self.cf(False)
         self.w(UC_X86_REG_AH, 0)
         if ax == 0xB101:
-            self.w(UC_X86_REG_EDX, 0x20494350)
+            self.w(UC_X86_REG_EDX, 0x20494350 if self.pci_present else 0)
+            self.cf(not self.pci_present)
             return
         if ax == 0xB102:
             ids = (self.r(UC_X86_REG_DX), self.r(UC_X86_REG_CX))
@@ -442,11 +449,14 @@ class DriverTests(unittest.TestCase):
         m = Machine(protected=True).install()
         self.assertEqual(m.exit_code, 7, m.output)
         self.assertEqual(m.writes, [])
+        self.assertLess(m.output.index("CH365 index: 0; BAR0: C000"),
+                        m.output.index("Error: /VIA requires real mode"))
         m = Machine()
         m.installed = True
         m.install()
         self.assertEqual(m.exit_code, 5)
         self.assertEqual(m.accesses, [])
+        self.assertEqual(m.pci_calls, [])
 
     def test_numeric_argument_limits(self):
         for args in ("/W:", "/W:256", "/W:65535", "/W:65536", "/W:99999",
@@ -535,11 +545,57 @@ class DriverTests(unittest.TestCase):
         self.assertIn(("out", BASE + 1, 1, 0xAB), m.invoke_nmi())
 
     def test_default_still_requires_emm386(self):
-        for args in ("", "/EMM"):
-            with self.subTest(args=args):
-                m = Machine().install(args)
-                self.assertEqual(m.exit_code, 3, m.output)
-                self.assertEqual(m.writes, [])
+        for args in ("", "/EMM", "/EMM /D:1"):
+            for protected in (False, True):
+                with self.subTest(args=args, protected=protected):
+                    m = Machine(protected=protected)
+                    m.emm_signature = 0
+                    if "/D:1" in args:
+                        m.config[0x18] = device(0x4348, 0x5049, command=0, bar0=0xE001)
+                        selected = "CH365 index: 1; BAR0: E000"
+                    else:
+                        selected = "CH365 index: 0; BAR0: C000"
+                    m.install(args)
+                    self.assertEqual(m.exit_code, 3, m.output)
+                    self.assertFalse(m.resident)
+                    self.assertEqual(m.writes, [])
+                    self.assertEqual(m.emm_checks, int(protected))
+                    self.assertIsNone(m.emm_table)
+                    self.assertEqual(m.output.count(selected), 1)
+                    self.assertLess(m.output.index(selected), m.output.index("Error: Microsoft EMM386"))
+                    self.assertEqual(m.pci_calls.count(0xB101), 1)
+                    self.assertEqual(m.vector(0x2F), (0x40, 0x9000))
+
+    def test_pci_errors_precede_backend_checks(self):
+        cases = (
+            (lambda m: setattr(m, "pci_present", False), "PCI BIOS is not available"),
+            (lambda m: m.config.pop(CH365), "CH365 not found"),
+            (lambda m: m.config.update({0x18: device(0x4348, 0x5049)}), "multiple CH365"),
+            (lambda m: struct.pack_into("<I", m.config[CH365], 0x10, 0), "CH365 BAR0"),
+            (lambda m: setattr(m, "fail", lambda *args: "before"), "PCI BIOS configuration access failed"),
+        )
+        for args in ("", "/EMM", "/VIA", "/IOBP"):
+            for modify, message in cases:
+                with self.subTest(args=args, message=message):
+                    m = Machine(protected=True)
+                    modify(m)
+                    m.install(args)
+                    self.assertEqual(m.exit_code, 6, m.output)
+                    self.assertIn(message, m.output)
+                    self.assertEqual(m.emm_checks, 0)
+                    self.assertIsNone(m.emm_table)
+                    self.assertEqual(m.writes, [])
+                    self.assertEqual(m.vector(2), OLD_NMI)
+
+    def test_legacy_emm_skips_pci_discovery(self):
+        for protected in (False, True):
+            m = Machine(protected=protected)
+            m.pci_present = False
+            m.config.clear()
+            m.install("/EMM /L")
+            self.assertEqual(m.exit_code, 0 if protected else 3, m.output)
+            self.assertEqual(m.pci_calls, [])
+            self.assertNotIn("CH365 index:", m.output)
 
     def test_emm386_redirect_and_legacy_regression(self):
         for args, ports in (("", [0x388, 0x389, 0x38A, 0x38B]),

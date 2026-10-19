@@ -67,8 +67,9 @@ The driver is assembled as one `.COM` translation unit through `include`:
 All resident handlers and their data precede `resident_end`. Resident and
 nonresident includes are grouped on either side of this boundary. The common
 port list and installation code follow it and are discarded after installation.
-Backend installers enter after the common presence check and jump to
-`installation_ready` on success. Shared PCI/CH365 failures supply a DOS
+Backend installers enter after the common presence check and read-only CH365
+discovery (except `/L`), then jump to `installation_ready` on success.
+Shared PCI/CH365 failures supply a DOS
 message in `DS:DX` and jump to `pci_install_failed`. A future backend can use
 the same port list and CH365 helpers with its own resident handler and setup.
 
@@ -92,8 +93,11 @@ is equivalent to `PCIOPL3`. It accepts the same `/L`, `/D`, `/W` and `/P`
 options described below. Explicit backend switches `/EMM`, `/VIA` and
 `/IOBP` are mutually exclusive.
 
-The driver finds CH365 devices (`4348:5049`) through PCI BIOS, reads BAR0,
-and enables PCI I/O decoding if necessary. If there is more than one CH365,
+Before checking EMM386, VIA or CPU breakpoint support, the driver finds CH365
+devices (`4348:5049`) through PCI BIOS and reads BAR0 and the command register.
+This discovery phase does not write PCI configuration or install a handler.
+PCI I/O decoding is enabled later, after the selected backend's checks pass.
+If there is more than one CH365,
 you must select one explicitly with `/D:n`, using its zero-based PCI BIOS
 index (`0`-`255`):
 
@@ -102,7 +106,12 @@ PCIOPL3 /D:1
 ```
 
 This selects the second CH365. A missing device or invalid BAR0 stops
-installation. The selected index and BAR0 are printed on success.
+installation. The selected index and BAR0 are printed immediately after
+discovery, even if the selected backend is unavailable. For example, running
+without EMM386 can print `CH365 index: 0; BAR0: C000` followed by the EMM386
+requirement error. PCI discovery errors take precedence over backend errors;
+`/L` still skips PCI entirely, and an already installed instance is rejected
+before any PCI discovery.
 
 The optional wait count is the number of extra reads from port `61h` after
 each OPL access:
@@ -340,8 +349,9 @@ values and a CH365 counter driven by modeled elapsed PCI clocks. They cover
 counter phase and wraparound, mandatory spacing with `/W:0`, stalled-counter
 installation rollback and bounded NMI failure handling, the selected card's
 counter port, chipset discovery, argument validation, both OPL banks,
-register/stack preservation, NMI chaining, PCI failures and rollback, and
-the existing EMM386 installation path. This does not emulate a VIA chipset's
+register/stack preservation, NMI chaining, PCI failures and rollback,
+discovery before backend checks, and the existing EMM386 installation path.
+This does not emulate a VIA chipset's
 NMI latency, FM timers, or a real DOS extender/EMM386 monitor.
 
 The I/O-breakpoint tests execute the assembled installer and handler with

@@ -12,7 +12,7 @@ ch365_changed db 0
 pci_expected_word dw 0
 
 msg_no_pci db 'Error: PCI BIOS is not available.',13,10,'$'
-msg_no_device db 'Error: CH365 not found at the selected index.',13,10,'$'
+msg_no_device db 'Error: CH365 not found.',13,10,'$'
 msg_multiple db 'Error: multiple CH365 devices; select one with /D:n (0-based).',13,10,'$'
 msg_pci_error db 'Error: PCI BIOS configuration access failed.',13,10,'$'
 msg_bad_bar db 'Error: CH365 BAR0 must be an assigned 16-bit I/O range.',13,10,'$'

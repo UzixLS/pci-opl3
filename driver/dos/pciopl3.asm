@@ -73,7 +73,7 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.5',13,10,'$'
+banner db 'PCI-OPL3 driver 0.6',13,10,'$'
 usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
       db '       PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
@@ -333,6 +333,24 @@ install:
     cmp cx, MUX_CX
     je already_installed
 not_installed:
+    ; Discover and report CH365 before checking the selected backend. This
+    ; phase only reads PCI configuration; decoding is enabled by the backend
+    ; after its own checks pass. /L intentionally does not need PCI at all.
+    cmp byte ptr [legacy_mode], 0
+    jne short select_backend
+    call setup_pci
+    jc pci_install_failed
+    mov dx, offset msg_ok_device
+    call print_dollar
+    mov ax, word ptr [device_index]
+    call print_uint
+    mov dx, offset msg_ok_bar
+    call print_dollar
+    mov ax, word ptr [bar0]
+    call print_hex_word
+    mov dx, offset msg_ok_b
+    call print_dollar
+select_backend:
     cmp byte ptr [via_mode], 0
     jne install_via
     cmp byte ptr [iobp_mode], 0
@@ -350,18 +368,6 @@ installation_ready:
     mov ax, 252Fh
     int 21h
 
-    cmp byte ptr [legacy_mode], 0
-    jne short print_ports
-    mov dx, offset msg_ok_device
-    call print_dollar
-    mov ax, word ptr [device_index]
-    call print_uint
-    mov dx, offset msg_ok_bar
-    call print_dollar
-    mov ax, word ptr [bar0]
-    call print_hex_word
-    mov dx, offset msg_ok_b
-    call print_dollar
 print_ports:
     mov dx, offset msg_ok_ports
     call print_dollar

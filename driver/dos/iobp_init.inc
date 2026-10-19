@@ -342,8 +342,6 @@ install_iobp:
     jc iobp_too_many_blocks
     cmp byte ptr [legacy_mode], 0
     jne short iobp_prepare_cpu
-    call setup_pci
-    jc pci_install_failed
     ; The original access must not hit any part of CH365's 256-byte window.
     ; This also excludes the handler's destination ports from its breakpoints.
     mov si, offset port_list

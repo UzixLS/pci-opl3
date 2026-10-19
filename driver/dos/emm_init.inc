@@ -1,5 +1,5 @@
 ; Microsoft EMM386 detection and I/O virtualization setup; nonresident.
-; Entry: install_emm, after argument parsing and the common presence check.
+; Entry: install_emm, after argument parsing, presence check and PCI discovery.
 ; Requires a nonempty port_list, port_count/min/max, and legacy_mode.
 ; Success jumps to installation_ready; PCI errors to pci_install_failed.
 msg_no_emm db 'Error: Microsoft EMM386 v4.46+ must be active.',13,10,'$'
@@ -32,8 +32,6 @@ no_emm:
 emm_present:
     cmp byte ptr [legacy_mode], 0
     jne short install_handler
-    call setup_pci
-    jc pci_install_failed
     call enable_ch365
     jc pci_install_failed
 install_handler:

@@ -266,7 +266,8 @@ class IobpTests(unittest.TestCase):
                 self.assertIn(f"require {count} I/O breakpoints", m.output)
                 self.assertEqual((m.debug, m.cr4), original)
                 self.assertEqual(m.vector(1), OLD_DEBUG)
-                self.assertEqual(m.accesses, [])
+                self.assertIn("CH365 index: 0; BAR0: C000", m.output)
+                self.assertEqual(m.accesses, [("read", CH365, 0x10), ("read", CH365, 4)])
                 self.assertEqual(m.special_accesses, [])
 
     def test_reads_writes_delays_and_prefixes_preserve_context(self):
@@ -353,19 +354,25 @@ class IobpTests(unittest.TestCase):
         m = BreakpointMachine(protected=True).install("/IOBP")
         self.assertEqual(m.exit_code, 7)
         self.assertEqual(m.cpuid_calls, [])
+        self.assertLess(m.output.index("CH365 index: 0; BAR0: C000"),
+                        m.output.index("Error: /IOBP requires real mode"))
         for setting in ("cpuid_supported", "de", "max_leaf"):
             m = BreakpointMachine()
             setattr(m, setting, False)
             m.install("/IOBP")
             self.assertEqual(m.exit_code, 9, m.output)
             self.assertEqual(m.special_accesses, [])
-            self.assertEqual(m.accesses, [])
+            self.assertEqual(m.accesses, [("read", CH365, 0x10), ("read", CH365, 4)])
+            self.assertEqual(m.writes, [])
+            self.assertLess(m.output.index("CH365 index: 0; BAR0: C000"),
+                            m.output.index("Error: /IOBP requires CPU"))
             self.assertEqual(m.vector(1), OLD_DEBUG)
         m = BreakpointMachine()
         m.installed = True
         m.install("/IOBP")
         self.assertEqual(m.exit_code, 5)
         self.assertEqual(m.cpuid_calls, [])
+        self.assertEqual(m.pci_calls, [])
 
     def test_busy_debug_registers_including_general_detect(self):
         for bits in (1, 2, 4, 0x80, 0x2000, 0x20FF):

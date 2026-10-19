@@ -247,8 +247,6 @@ install_via:
     smsw ax
     test al, 1
     jnz via_wrong_mode
-    call setup_pci
-    jc pci_install_failed
     call prepare_via
     jc pci_install_failed
     call enable_ch365
