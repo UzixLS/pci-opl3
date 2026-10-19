@@ -59,7 +59,7 @@ emm_table_loop:
     xor cx, cx
     mov cl, byte ptr [port_count]
     mov si, offset emm_io_table
-    mov di, offset resident_end
+    mov di, word ptr [resident_limit]
     int 2Fh
     jc emm_install_failed
     jmp installation_ready

@@ -64,14 +64,36 @@ The driver is assembled as one `.COM` translation unit through `include`:
 - `pci_ch365.inc`: shared PCI BIOS discovery and CH365 BAR0 validation,
   command-register updates and rollback, independent of the selected backend.
 
-All resident handlers and their data precede `resident_end`. Resident and
-nonresident includes are grouped on either side of this boundary. The common
-port list and installation code follow it and are discarded after installation.
+Resident handlers are ordered EMM386, IOBP, VIA, with separate end labels.
+`resident_limit` selects how much DOS keeps: EMM386 discards both later
+backends, IOBP discards VIA, and VIA retains the full resident region through
+`resident_end`. EMM386's registration uses the same selected boundary. Both
+failed-rollback paths also retain enough memory for their live handler.
+The common port list, `resident_limit` and installation code follow
+`resident_end` and are discarded after installation.
 Backend installers enter after the common presence check and read-only CH365
 discovery (except `/L`), then jump to `installation_ready` on success.
 Shared PCI/CH365 failures supply a DOS
 message in `DS:DX` and jump to `pci_install_failed`. A future backend can use
 the same port list and CH365 helpers with its own resident handler and setup.
+
+### Resident memory
+
+The current build retains these DOS block sizes, including the 256-byte PSP
+and rounding up to 16-byte paragraphs, excluding the 16-byte DOS MCB:
+
+| Backend | Resident block | Previously |
+| --- | ---: | ---: |
+| EMM386 (including `/L`) | 448 bytes | 1024 bytes |
+| IOBP (including `/L`) | 656 bytes | 1024 bytes |
+| VIA | 1024 bytes | 1024 bytes |
+
+The environment block is freed in every resident exit path. These sizes
+cover this driver's DOS allocation; an EMM386 monitor may use additional
+internal memory. The size does not depend on the selected ports or wait count.
+This layout avoids relocating live code: IOBP still retains the preceding
+EMM386 code, and VIA retains both preceding backends and its private stack.
+Discarding those prefixes would require relocation or separate binaries.
 
 ## Install
 
@@ -351,6 +373,8 @@ installation rollback and bounded NMI failure handling, the selected card's
 counter port, chipset discovery, argument validation, both OPL banks,
 register/stack preservation, NMI chaining, PCI failures and rollback,
 discovery before backend checks, and the existing EMM386 installation path.
+Freed memory is overwritten before handler tests to detect references past
+the selected resident boundary; EMM386 and IOBP also have memory budgets.
 This does not emulate a VIA chipset's
 NMI latency, FM timers, or a real DOS extender/EMM386 monitor.
 

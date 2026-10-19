@@ -244,6 +244,7 @@ restore_via_done:
 restore_via endp
 
 install_via:
+    mov word ptr [resident_limit], offset resident_end
     smsw ax
     test al, 1
     jnz via_wrong_mode
@@ -301,7 +302,7 @@ via_rollback_failed:
     mov es, word ptr ds:[2Ch]
     mov ah, 49h
     int 21h
-    mov dx, offset resident_end
+    mov dx, word ptr [resident_limit]
     add dx, 15
     shr dx, 4
     mov ax, 3108h

@@ -332,6 +332,7 @@ iobp_arm_unsafe:
 iobp_arm endp
 
 install_iobp:
+    mov word ptr [resident_limit], offset iobp_resident_end
     smsw ax
     test al, 1
     jnz iobp_wrong_mode
@@ -412,7 +413,7 @@ iobp_rollback_failed:
     mov es, word ptr ds:[2Ch]
     mov ah, 49h
     int 21h
-    mov dx, offset resident_end
+    mov dx, word ptr [resident_limit]
     add dx, 15
     shr dx, 4
     mov ax, 3108h

@@ -597,6 +597,22 @@ class DriverTests(unittest.TestCase):
             self.assertEqual(m.pci_calls, [])
             self.assertNotIn("CH365 index:", m.output)
 
+    def test_emm_resident_memory_budget_and_full_dispatch_table(self):
+        # Includes the PSP and paragraph rounding. The harness poisons freed
+        # memory; exercise every entry of the largest table after truncation.
+        ports = list(range(0x220, 0x230))
+        m = Machine(protected=True).install(" ".join(f"/P:{p:X}" for p in ports))
+        self.assertEqual(m.exit_code, 0, m.output)
+        self.assertLessEqual(m.resident_end - 0x10000, 448)
+        end = m.emm_table[3]
+        self.assertEqual((end + 15) // 16 * 16, m.resident_end - 0x10000)
+        for index, port in enumerate(ports):
+            m.events[BASE + index] = 0x5A
+            self.assertEqual(m.invoke_emm_io(port, True),
+                             [("out", BASE + index, 1, 0xAB), ("in", 0x61, 1)])
+            self.assertEqual(m.invoke_emm_io(port, False),
+                             [("in", BASE + index, 1), ("in", 0x61, 1)])
+
     def test_emm386_redirect_and_legacy_regression(self):
         for args, ports in (("", [0x388, 0x389, 0x38A, 0x38B]),
                             ("/EMM", [0x388, 0x389, 0x38A, 0x38B]),

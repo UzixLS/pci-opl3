@@ -47,10 +47,13 @@ mux_chain:
     jmp dword ptr cs:[old_int2f]
 mux_handler endp
 
-; Resident backend code and data.
+; Keep the smallest backend first, so DOS can release the unused tail.
+; EMM386 also receives its own boundary rather than the full resident image.
 include emm_res.inc
-include via_res.inc
+emm_resident_end label byte
 include iobp_res.inc
+iobp_resident_end label byte
+include via_res.inc
 
 resident_end label byte
 
@@ -66,6 +69,7 @@ emm_mode db 0                    ; explicit /EMM, for backend conflict checks
 via_mode db 0
 iobp_mode db 0
 device_index dw 0FFFFh
+resident_limit dw offset emm_resident_end
 
 ; Common ordered port list. Each backend builds its own resident dispatch data.
 port_count db 0
@@ -73,7 +77,7 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.6',13,10,'$'
+banner db 'PCI-OPL3 driver 0.7',13,10,'$'
 usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
       db '       PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
@@ -403,7 +407,7 @@ port_list_done:
     mov ah, 49h
     int 21h
 
-    mov dx, offset resident_end
+    mov dx, word ptr [resident_limit]
     add dx, 15
     mov cl, 4
     shr dx, cl
