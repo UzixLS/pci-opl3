@@ -75,5 +75,5 @@ OPLTEST checks hardware timers; /T also plays both banks. /P:220 and /P:240
 select enabled aliases. Omit /T for the two-port aliases at 228h and 248h.
 Timer success alone does not verify audio output or identify the driver.
 
-Build instructions, ABI reference and test results: driver/win9x/README.md,
-ABI.md and TESTING.md in the source tree.
+Build instructions and ABI reference: driver/win9x/README.md and ABI.md
+in the source tree.
