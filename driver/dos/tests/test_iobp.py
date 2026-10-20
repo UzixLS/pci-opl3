@@ -35,6 +35,7 @@ class BreakpointMachine(Machine):
         self.inject_nmi = False
         self.nmi_pending = False
         super().__init__(**kwargs)
+        self.w(UC_X86_REG_IDTR, (0, 0, 0x3FF, 0))
         self.set_vector(1, *OLD_DEBUG)
         self.uc.mem_write(0x90060, b"\xcf")
 
@@ -62,7 +63,10 @@ class BreakpointMachine(Machine):
                                       self.r(UC_X86_REG_CS), flags & 0xFFFF))
         self.w(UC_X86_REG_ESP, (esp & 0xFFFF0000) | sp)
         self.w(UC_X86_REG_EFLAGS, flags & ~0x300)
-        offset, segment = self.vector(number)
+        idtr = self.r(UC_X86_REG_IDTR)
+        assert number * 4 + 3 <= idtr[2], "interrupt outside IDTR limit"
+        offset, segment = struct.unpack(
+            "<HH", self.uc.mem_read(idtr[1] + number * 4, 4))
         self.w(UC_X86_REG_CS, segment)
         self.w(UC_X86_REG_IP, offset)
 
@@ -85,7 +89,17 @@ class BreakpointMachine(Machine):
         super().code(uc, address, size, data)
         raw = bytes(uc.mem_read(address, size))
         self.popfd_pending = raw == b"\x66\x9d"
-        if raw == b"\x0f\xa2":
+        if raw[:3] == b"\x0f\x01\x1e":  # LIDT [disp16]
+            operand = struct.unpack_from("<H", raw, 3)[0]
+            limit, base = struct.unpack(
+                "<HI", uc.mem_read(self.r(UC_X86_REG_DS) * 16 + operand, 6))
+            count = sum(op == "write" and name == "idtr"
+                        for op, name, _ in self.special_accesses) + 1
+            override = self.special_write_fail("idtr", (base, limit), count)
+            self.special_accesses.append(("write", "idtr", (base, limit)))
+            if override == "ignore":
+                self.w(UC_X86_REG_IP, self.r(UC_X86_REG_IP) + size)
+        elif raw == b"\x0f\xa2":
             assert self.cpuid_supported, "CPUID executed on an unsupported CPU"
             leaf = self.r(UC_X86_REG_EAX)
             self.cpuid_calls.append(leaf)
@@ -163,7 +177,7 @@ class BreakpointMachine(Machine):
         return result
 
     def run_io(self, port, output=True, value=0xAB, prefix=b"", inject=None,
-               opcode=None, return_ip=0x122):
+               opcode=None, return_ip=0x122, interrupt=1):
         opcode = bytes([0xEE if output else 0xEC]) if opcode is None else opcode
         instruction = prefix + opcode
         start = (return_ip - len(instruction)) & 0xFFFF
@@ -190,7 +204,7 @@ class BreakpointMachine(Machine):
         self.stop_address = 0x80000 + return_ip
         if inject is not None:
             self.debug[6] = inject
-            self.deliver(1)
+            self.deliver(interrupt)
         self.uc.emu_start(self.r(UC_X86_REG_CS) * 16 + self.r(UC_X86_REG_IP),
                           0x200000, count=10000)
         assert self.r(UC_X86_REG_CS) == 0x8000
@@ -340,16 +354,133 @@ class IobpTests(unittest.TestCase):
         self.assertEqual(eax, 0x876543AB)
 
     def test_nmi_can_nest_a_second_io_breakpoint(self):
-        m = self.install()
-        # NMI handler saves its temporaries, writes the second OPL bank, returns.
-        m.uc.mem_write(0x90020, b"\x66\x50\x66\x52\xba\x8b\x03\xb0\x5c\xee\x66\x5a\x66\x58\xcf")
-        m.inject_nmi = True
-        io, eax = m.run_io(0x388)
-        self.assertEqual(io, [("out", 0x388, 1, 0xAB), ("out", 0x38B, 1, 0x5C),
-                              ("out", BASE + 3, 1, 0x5C), ("in", 0x61, 1),
-                              ("out", BASE, 1, 0xAB), ("in", 0x61, 1)])
-        self.assertEqual(eax, 0x876543AB)
+        for args in ("/IOBP", "/IOBP:IVT"):
+            with self.subTest(args=args):
+                m = self.install(args)
+                # NMI saves its temporaries, writes the second bank, returns.
+                m.uc.mem_write(0x90020, b"\x66\x50\x66\x52\xba\x8b\x03\xb0\x5c\xee\x66\x5a\x66\x58\xcf")
+                m.inject_nmi = True
+                io, eax = m.run_io(0x388)
+                self.assertEqual(io, [("out", 0x388, 1, 0xAB), ("out", 0x38B, 1, 0x5C),
+                                      ("out", BASE + 3, 1, 0x5C), ("in", 0x61, 1),
+                                      ("out", BASE, 1, 0xAB), ("in", 0x61, 1)])
+                self.assertEqual(eax, 0x876543AB)
+                self.assertEqual(m.old_nmi_calls, 1)
+
+    def test_private_ivt_survives_chips_data_pointer(self):
+        m = self.install("/IOBP:IVT")
+        self.assertEqual(m.vector(1), OLD_DEBUG)
+        self.assertLessEqual(m.resident_end - 0x10000, 3872)
+        # CC2.PAC writes a data pointer to 0000:0004 at file offsets
+        # 02F3h/02F6h, then uses SD2.BIN's ordinary byte OPL I/O.
+        # Execute equivalent direct IVT stores, without requiring game files.
+        code = bytes.fromhex("31 c0 8e c0 bf 04 00 bb 2c 01 b9 00 40 "
+                             "26 89 1d 26 89 4d 02")
+        m.uc.mem_write(0x80000, code)
+        m.w(UC_X86_REG_CS, 0x8000)
+        m.uc.emu_start(0x80000, 0x80000 + len(code))
+        data = b"game parameters, not an interrupt handler"
+        m.uc.mem_write(0x4012C, data)
+        m.events[BASE] = 0x5A
+        self.assertIn(("out", BASE, 1, 0xAB), m.run_io(0x388)[0])
+        self.assertEqual(m.run_io(0x388, False)[1], 0x8765435A)
+        self.assertEqual(m.vector(1), (0x12C, 0x4000))
+        self.assertEqual(bytes(m.uc.mem_read(0x4012C, len(data))), data)
+        self.assertEqual(m.old_debug_calls, 0)
+
+    def test_private_ivt_forwards_every_current_dos_vector(self):
+        from unicorn import UC_HOOK_CODE
+        m = self.install("/IOBP:IVT")
+        entered = []
+        def capture(uc, address, size, _):
+            if address in (0x90080, 0x90090):
+                entered.append((address, m.r(UC_X86_REG_EFLAGS) & 0xFFFF,
+                                m.r(UC_X86_REG_ESP),
+                                bytes(uc.mem_read(0x7EFFA, 6))))
+        m.uc.hook_add(UC_HOOK_CODE, capture)
+        for number in range(256):
+            # Include software, BIOS/DOS, IRQ, NMI and foreign #DB vectors.
+            # Replacing the destination twice catches stale copied vectors.
+            for target in (0x80, 0x90):
+                with self.subTest(number=number, target=target):
+                    m.set_vector(number, target, 0x9000)
+                    m.uc.mem_write(0x90000 + target, b"\xcf")
+                    self.assertEqual(m.run_io(0x388, inject=0xFFFF0FF0,
+                                              interrupt=number),
+                                     ([], 0x876543AB))
+                    address, flags, esp, frame = entered[-1]
+                    self.assertEqual(address, 0x90000 + target)
+                    self.assertEqual(esp, 0x1234EFFA)
+                    self.assertEqual(frame, struct.pack("<HHH", 0x122, 0x8000, 0xE47))
+                    if number != 1:  # #DB itself checks DR6, changing live flags
+                        self.assertEqual(flags, 0xE47 & ~0x300)
+        self.assertEqual(len(entered), 512)
+
+    def test_private_ivt_forwarding_can_be_interrupted_by_nmi(self):
+        from unicorn import UC_HOOK_CODE
+        m = self.install("/IOBP:IVT")
+        m.set_vector(0x60, 0x80, 0x9000)
+        m.uc.mem_write(0x90080, b"\xcf")
+        injected = []
+        def inject(uc, address, size, _):
+            # Interrupt the forwarding routine while its DS is temporarily 0.
+            if (not injected and m.r(UC_X86_REG_CS) == 0x1000
+                    and bytes(uc.mem_read(address, size)) == b"\x66\x8b\x07"):
+                injected.append(address)
+                m.nmi_pending = True
+        m.uc.hook_add(UC_HOOK_CODE, inject)
+        self.assertEqual(m.run_io(0x388, inject=0xFFFF0FF0, interrupt=0x60),
+                         ([], 0x876543AB))
+        self.assertEqual(len(injected), 1)
         self.assertEqual(m.old_nmi_calls, 1)
+
+    def test_nonstandard_idtr_rejected_before_debug_or_vector_changes(self):
+        for args in ("/IOBP", "/IOBP:IVT"):
+            for base, limit in ((0x50000, 0x3FF), (0, 0x3FE)):
+                m = BreakpointMachine()
+                original = (0, base, limit, 0)
+                m.w(UC_X86_REG_IDTR, original)
+                m.install(args)
+                self.assertEqual(m.exit_code, 9, m.output)
+                self.assertIn("standard DOS interrupt table", m.output)
+                self.assertEqual(m.r(UC_X86_REG_IDTR), original)
+                self.assertEqual(m.vector(1), OLD_DEBUG)
+                self.assertEqual(m.special_accesses, [])
+                self.assertEqual(m.writes, [])
+
+    def test_private_ivt_setup_failures_restore_cpu_and_idtr(self):
+        for target in ("idtr", "cr4", "dr0", "dr1", "dr2", "dr3", "dr7"):
+            with self.subTest(target=target):
+                m = BreakpointMachine()
+                original = dict(m.debug), m.cr4, m.r(UC_X86_REG_IDTR)
+                m.special_write_fail = lambda name, value, count: (
+                    "ignore" if name == target and count == 1 else None)
+                m.install("/IOBP:IVT /P:388 /P:38A /P:389 /P:38B")
+                self.assertEqual(m.exit_code, 9, m.output)
+                self.assertFalse(m.resident)
+                self.assertEqual((m.debug, m.cr4, m.r(UC_X86_REG_IDTR)), original)
+                self.assertEqual(m.vector(1), OLD_DEBUG)
+                self.assertEqual({k: bytes(v) for k, v in m.config.items()}, m.original)
+
+    def test_private_ivt_failed_rollback_keeps_table_and_stubs_resident(self):
+        for target in ("idtr", "dr7"):
+            with self.subTest(target=target):
+                m = BreakpointMachine()
+                def fail(name, value, count):
+                    if (name == "dr1" and count == 1) or (name == target and count == 2):
+                        return "ignore"
+                m.special_write_fail = fail
+                m.install("/IOBP:IVT /P:388 /P:38A")
+                self.assertEqual(m.exit_code, 8, m.output)
+                self.assertTrue(m.resident)
+                self.assertEqual(m.vector(1), OLD_DEBUG)
+                idtr = m.r(UC_X86_REG_IDTR)
+                self.assertGreater(idtr[1], 0x10000)
+                self.assertLess(idtr[1] + idtr[2], m.resident_end)
+                # Exercise the retained forwarding code even if DR7 is off.
+                self.assertEqual(m.run_io(0x388, inject=0xFFFF0FF0, interrupt=2),
+                                 ([], 0x876543AB))
+                self.assertEqual(m.old_nmi_calls, 1)
 
     def test_mode_cpu_and_presence_guards(self):
         m = BreakpointMachine(protected=True).install("/IOBP")
@@ -403,8 +534,14 @@ class IobpTests(unittest.TestCase):
         m.install("-iObP /d=1 /w=0")
         self.assertEqual(m.exit_code, 0, m.output)
         self.assertIn(("out", 0xE000, 1, 0xAB), m.run_io(0x388)[0])
+        m = BreakpointMachine().install("-iObP:iVt /l /w:0")
+        self.assertEqual(m.exit_code, 0, m.output)
+        self.assertEqual(m.run_io(0x388)[0], [("out", 0x388, 1, 0xAB)])
+        self.assertEqual(m.pci_calls, [])
         for args in ("/I", "/IO", "/IOB", "/IOBPx", "/IOBP:1", "/IOBP /VIA",
-                     "/VIA /IOBP", "/IOBP /L /D:0", "/IOBP /P:61"):
+                     "/VIA /IOBP", "/IOBP /L /D:0", "/IOBP /P:61",
+                     "/IOBP:", "/IOBP:I", "/IOBP:IV", "/IOBP:IVTx",
+                     "/IOBP=IVT", "/IOBP:IVT /VIA", "/EMM /IOBP:IVT"):
             m = BreakpointMachine().install(args)
             self.assertEqual(m.exit_code, 1, m.output)
             self.assertEqual(m.special_accesses, [])

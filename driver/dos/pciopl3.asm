@@ -57,6 +57,10 @@ include via_res.inc
 
 resident_end label byte
 
+; Optional private real-mode IDT is larger than the other backends.
+include iobp_ivt_res.inc
+iobp_ivt_resident_end label byte
+
 ; Nonresident helpers and backend setup.
 include util.inc
 include pci_ch365.inc
@@ -77,18 +81,19 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.8',13,10,'$'
+banner db 'PCI-OPL3 driver 0.9',13,10,'$'
 usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
-      db '       PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
+      db '       PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '  Default: redirect 388h-38Bh to CH365 PCI BAR0+0..3',13,10
-      db '  /EMM     Microsoft EMM386 v4.46+ I/O virtualization (default)',13,10
-      db '  /VIA     VIA 686/A/B or 8231 FM trap via NMI',13,10
-      db '  /IOBP    CPU I/O breakpoints; real mode, Pentium-class DE required',13,10
-      db '  /L       legacy mode: IO wait cycles only, no PCI redirect',13,10
-      db '  /D:n     CH365 index (0..255); required if more than one',13,10
-      db '  /W:n     IO wait cycles (0..255, default 1)',13,10
-      db '  /P:hhhh  trapped ports (maximum 16). Default: 388h, 389h, 38Ah, 38Bh',13,10,'$'
+      db '  /EMM       Microsoft EMM386 v4.46+ I/O virtualization (default)',13,10
+      db '  /VIA       VIA 686/A/B or 8231 FM trap via NMI',13,10
+      db '  /IOBP      CPU I/O breakpoints; real mode, Pentium-class DE required',13,10
+      db '  /IOBP:IVT  Private interrupt table for games that overwrite INT 1',13,10
+      db '  /L         legacy mode: IO wait cycles only, no PCI redirect',13,10
+      db '  /D:n       CH365 index (0..255); required if more than one',13,10
+      db '  /W:n       IO wait cycles (0..255, default 1)',13,10
+      db '  /P:hhhh    trapped ports (maximum 16). Default: 388h, 389h, 38Ah, 38Bh',13,10,'$'
 msg_bad_arg db 'Error: invalid command line.',13,10,'$'
 msg_too_many db 'Error: too many /P ports (maximum 16).',13,10,'$'
 msg_ok_ports db 'Installed for ports: $'
@@ -203,6 +208,23 @@ parse_iobp:
     add si, 3
     sub cl, 3
     mov byte ptr [iobp_mode], 1
+    test cl, cl
+    jz value_done
+    cmp byte ptr [si], ':'
+    jne value_done
+    cmp cl, 4
+    jb args_bad
+    mov ax, word ptr [si+1]
+    and ax, 0DFDFh
+    cmp ax, 'VI'                  ; little-endian spelling of IV
+    jne args_bad
+    mov al, byte ptr [si+3]
+    and al, 0DFh
+    cmp al, 'T'
+    jne args_bad
+    add si, 4
+    sub cl, 4
+    mov byte ptr [iobp_ivt_mode], 1
     jmp value_done
 
 parse_port:

@@ -45,7 +45,7 @@ switch modes. Running it again does not update the installed instance.
 ```text
 PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]
 PCIOPL3 /VIA [/D:n] [/W:n]
-PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]
+PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/P:hhhh ...]
 ```
 
 | Option | Purpose |
@@ -53,6 +53,7 @@ PCIOPL3 /IOBP [/L | /D:n] [/W:n] [/P:hhhh ...]
 | `/EMM` | Use EMM386; this is the default |
 | `/VIA` | Use the VIA hardware FM trap |
 | `/IOBP` | Use CPU I/O breakpoints |
+| `/IOBP:IVT` | Use I/O breakpoints with a private interrupt table; supports games that overwrite the DOS INT 1 vector |
 | `/D:n` | Select CH365 device 0-255 in PCI BIOS order |
 | `/W:n` | Add 0-255 wait cycles after each OPL access; default 1 |
 | `/L` | Add wait cycles at the original ports without redirecting to PCI |
@@ -136,8 +137,19 @@ This mode supports ordinary byte `IN AL,DX` and `OUT DX,AL` instructions
 only, not word, dword or string I/O. Other hardware at the source ports still
 receives the original accesses.
 
-DOS extenders can replace the exception handler or CPU settings and crash
-the game. Reboot before starting a debugger or loading a memory manager.
+For games that overwrite INT 1, such as DOS Chip's Challenge, reboot and use:
+
+```text
+PCIOPL3 /IOBP:IVT
+```
+
+This variant keeps I/O breakpoints working through a private interrupt table.
+Resident driver size is ~3.5 KB versus ~0.5 KB for ordinary `/IOBP`, with
+a small overhead when handling other interrupts.
+
+Both variants support real-mode programs only. DOS extenders or software
+that changes CPU exception settings may crash the game. Reboot before
+starting a debugger or loading a memory manager.
 `/IOBP` `/L` is available for adding delays without PCI redirection.
 
 ## Troubleshooting

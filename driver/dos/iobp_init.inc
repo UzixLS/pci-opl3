@@ -3,6 +3,13 @@
 .586p
 
 iobp_count db 0
+iobp_ivt_mode db 0
+iobp_saved_idtr dw 0
+    dd 0
+iobp_private_idtr dw 03FFh
+    dd 0
+iobp_read_idtr dw 0
+    dd 0
 iobp_gd_busy db 0
 iobp_control dd 0
 iobp_saved_cr4 dd 0
@@ -20,10 +27,12 @@ msg_iobp_busy db 'Error: debug registers are in use; remove the debugger or othe
 msg_iobp_blocks db 'Error: selected ports require $'
 msg_iobp_limit db ' I/O breakpoints; available: 4. /P order is preserved.',13,10,'$'
 msg_iobp_overlap db 'Error: /IOBP source ports overlap the CH365 BAR0 window.',13,10,'$'
+msg_iobp_idtr db 'Error: /IOBP requires the standard DOS interrupt table at address 0.',13,10,'$'
 msg_iobp_failed db 'Error: I/O breakpoint setup failed; original CPU settings restored.',13,10,'$'
-msg_iobp_unsafe db 'Error: could not disable I/O breakpoints. INT 1 handler kept resident.',13,10
+msg_iobp_unsafe db 'Error: could not restore CPU settings. Interrupt handlers kept resident.',13,10
                 db 'Reboot before running any sound software.',13,10,'$'
 msg_iobp_ok db 'CPU I/O breakpoint mode; blocks: $'
+msg_iobp_ivt_ok db 'Private interrupt table; DOS vectors remain available to the game.',13,10,'$'
 
 ; Return CF=1 without executing CPUID or touching CR4 on older CPUs.
 iobp_check_cpu proc near
@@ -256,12 +265,64 @@ iobp_restore_failed:
     ret
 iobp_restore_cpu endp
 
-; Return AX=0 on success, 1 on rolled-back failure, 2 if still armed.
+; Build the private IDT before changing IDTR. The physical IVT is never
+; modified by this mode after the temporary GD probe has been removed.
+iobp_prepare_ivt proc near
+    xor eax, eax
+    mov ax, cs
+    shl eax, 4
+    add eax, offset iobp_ivt_table
+    mov dword ptr [iobp_private_idtr+2], eax
+    mov bx, offset iobp_ivt_table
+    mov ax, offset iobp_ivt_stubs
+    mov dx, cs
+    mov cx, 256
+iobp_fill_ivt:
+    mov word ptr [bx], ax
+    mov word ptr [bx+2], dx
+    add ax, IOBP_IVT_STUB_SIZE
+    add bx, 4
+    loop iobp_fill_ivt
+    mov word ptr [iobp_ivt_table+4], offset iobp_int1
+    ; Foreign #DB events use the game's current INT 1, just like other
+    ; interrupts. This does not permit coexistence with a DR-register owner.
+    mov word ptr [iobp_old_int1], offset iobp_ivt_stubs + IOBP_IVT_STUB_SIZE
+    mov word ptr [iobp_old_int1+2], dx
+    ret
+iobp_prepare_ivt endp
+
+; SI -> expected six-byte IDTR. CF reports failed readback.
+iobp_verify_idtr proc near
+    sidt fword ptr [iobp_read_idtr]
+    mov ax, word ptr [si]
+    cmp ax, word ptr [iobp_read_idtr]
+    jne short iobp_idtr_mismatch
+    mov eax, dword ptr [si+2]
+    cmp eax, dword ptr [iobp_read_idtr+2]
+    jne short iobp_idtr_mismatch
+    clc
+    ret
+iobp_idtr_mismatch:
+    stc
+    ret
+iobp_verify_idtr endp
+
+; Return AX=0 on success, 1 on rolled-back failure, 2 if residency is needed.
 iobp_arm proc near
     pushf
     cli
+    cmp byte ptr [iobp_ivt_mode], 0
+    je short iobp_arm_vector
+    call iobp_prepare_ivt
+    lidt fword ptr [iobp_private_idtr]
+    mov si, offset iobp_private_idtr
+    call iobp_verify_idtr
+    jc iobp_arm_failed
+    jmp short iobp_arm_registers
+iobp_arm_vector:
     mov dx, offset iobp_int1
     call iobp_hook_int1
+iobp_arm_registers:
     mov eax, dword ptr [iobp_saved_cr4]
     or eax, 8
     mov cr4, eax
@@ -321,7 +382,16 @@ iobp_armed:
 iobp_arm_failed:
     call iobp_restore_cpu
     jc short iobp_arm_unsafe
+    cmp byte ptr [iobp_ivt_mode], 0
+    je short iobp_arm_unhook
+    lidt fword ptr [iobp_saved_idtr]
+    mov si, offset iobp_saved_idtr
+    call iobp_verify_idtr
+    jc short iobp_arm_unsafe
+    jmp short iobp_arm_restored
+iobp_arm_unhook:
     call iobp_unhook_int1
+iobp_arm_restored:
     popf
     mov ax, 1
     ret
@@ -333,12 +403,24 @@ iobp_arm endp
 
 install_iobp:
     mov word ptr [resident_limit], offset iobp_resident_end
+    cmp byte ptr [iobp_ivt_mode], 0
+    je short iobp_check_mode
+    mov word ptr [resident_limit], offset iobp_ivt_resident_end
+iobp_check_mode:
     smsw ax
     test al, 1
     jnz iobp_wrong_mode
     call iobp_check_cpu
     mov dx, offset msg_iobp_cpu
     jc iobp_install_failed
+    ; Both the temporary GD probe and the normal backend use physical IVT
+    ; entries. Refuse a relocated/truncated IDT before touching any vectors.
+    sidt fword ptr [iobp_saved_idtr]
+    mov dx, offset msg_iobp_idtr
+    cmp dword ptr [iobp_saved_idtr+2], 0
+    jne iobp_install_failed
+    cmp word ptr [iobp_saved_idtr], 03FFh
+    jb iobp_install_failed
     call iobp_pack_ports
     jc iobp_too_many_blocks
     cmp byte ptr [legacy_mode], 0
@@ -374,6 +456,11 @@ iobp_install_handler:
     call print_uint
     mov dx, offset msg_ok_b
     call print_dollar
+    cmp byte ptr [iobp_ivt_mode], 0
+    je short iobp_install_done
+    mov dx, offset msg_iobp_ivt_ok
+    call print_dollar
+iobp_install_done:
     jmp installation_ready
 
 iobp_wrong_mode:
