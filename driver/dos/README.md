@@ -43,9 +43,9 @@ switch modes. Running it again does not update the installed instance.
 ## Options
 
 ```text
-PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]
+PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/ADL] [/SB:220|240|260|280] [/P:hhhh ...]
 PCIOPL3 /VIA [/D:n] [/W:n]
-PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/P:hhhh ...]
+PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/ADL] [/SB:220|240|260|280] [/P:hhhh ...]
 ```
 
 | Option | Purpose |
@@ -58,9 +58,11 @@ PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/P:hhhh ...]
 | `/W:n` | Add 0-255 wait cycles after each OPL access; default 1 |
 | `/L` | Add wait cycles at the original ports without redirecting to PCI |
 | `/P:hhhh` | Set one hexadecimal source port; repeat for up to 16 ports |
+| `/ADL` | Port alias: `/P:388 /P:389 /P:38A /P:38B` |
+| `/SB:2x0` | Port alias: `/P:2x0 /P:2x1 /P:2x2 /P:2x3 /P:2x8 /P:2x9` |
 
 Choose only one of `/EMM`, `/VIA` and `/IOBP`. `/L` cannot be combined
-with `/D`; `/VIA` cannot be combined with `/L` or `/P`.
+with `/D`; `/VIA` cannot be combined with `/L` or any port options.
 
 If more than one CH365 is present, select the PCI-OPL3 card explicitly.
 For example, to select the second CH365:
@@ -86,8 +88,11 @@ This mode does not require a CH365 or PCI BIOS.
 
 ### Custom ports
 
-`/P` replaces the default port list. Each port must be between `0100h` and
-`FFFFh`. Duplicates are ignored.
+`/P`, `/ADL` and `/SB` replace the default port list. They may be combined;
+aliases expand in place to the `/P` sequences above, and duplicates are
+ignored. The combined list can contain at most 16 unique ports. Each `/P`
+port must be between `0100h` and `FFFFh`; `/SB` accepts bases `220h`, `240h`, `260h` and `280h`.
+The `/SB` aliases select FM ports only, excluding mixer and DSP ports.
 
 In PCI mode, ports map to consecutive card offsets in command-line order.
 For example:

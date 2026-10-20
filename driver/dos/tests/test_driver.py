@@ -499,6 +499,72 @@ class DriverTests(unittest.TestCase):
         entries = struct.unpack("<HHHH", m.uc.mem_read(0x10000 + table, 8))
         self.assertEqual(entries[::2], (0xFFFF, 0x100))
 
+    def test_port_alias_expansion_order_and_io(self):
+        adl = [0x388, 0x389, 0x38A, 0x38B]
+        sb220 = [0x220, 0x221, 0x222, 0x223, 0x228, 0x229]
+        sb240 = [0x240, 0x241, 0x242, 0x243, 0x248, 0x249]
+        cases = (
+            ("/ADL", adl),
+            ("/SB:220", sb220),
+            ("/SB:240", sb240),
+            ("/SB:260", [0x260, 0x261, 0x262, 0x263, 0x268, 0x269]),
+            ("/SB:280", [0x280, 0x281, 0x282, 0x283, 0x288, 0x289]),
+            ("-aDl -sB=0220 /P:228 /ADL", adl + sb220),
+            ("/SB:240 /ADL", sb240 + adl),
+            ("/P:38A /ADL /SB:220 /P:220",
+             [0x38A, 0x388, 0x389, 0x38B] + sb220),
+            ("/ADL /SB:220 /SB:240 /ADL /SB:220 /P:249", adl + sb220 + sb240),
+        )
+        for args, ports in cases:
+            for legacy in (False, True):
+                with self.subTest(args=args, legacy=legacy):
+                    m = Machine(protected=True).install(
+                        f"/EMM /W:0 {'/L' if legacy else ''} {args}")
+                    self.assertEqual(m.exit_code, 0, m.output)
+                    span, count, table, _ = m.emm_table
+                    self.assertEqual((span, count),
+                                     (max(ports) * 65536 + min(ports), len(ports)))
+                    entries = struct.unpack(
+                        "<" + "HH" * count, m.uc.mem_read(0x10000 + table, 4 * count))
+                    self.assertEqual(list(entries[::2]), ports)
+                    for index, port in enumerate(ports):
+                        target = port if legacy else BASE + index
+                        m.events[target] = 0x5A
+                        self.assertEqual(m.invoke_emm_io(port, True),
+                                         [("out", target, 1, 0xAB)])
+                        self.assertEqual(m.invoke_emm_io(port, False),
+                                         [("in", target, 1)])
+                    if legacy:
+                        self.assertEqual(m.pci_calls, [])
+
+    def test_bad_port_aliases_have_no_side_effects(self):
+        for args in ("/A", "/AD", "/ADLX", "/ADL:1", "/ADL=",
+                     "/ADL/SB:220", "/S", "/SB", "/SB:", "/SX:220", "/S:220",
+                     "/SB220", "/SB:210", "/SB:250", "/SB:270", "/SB:290",
+                     "/SB:0x220", "/SB:220h",
+                     "/SB:220x", "/SB:00220", "/SB:10000", "/SB:+220", "/SB:-220",
+                     "/VIA /ADL", "/ADL /VIA", "/VIA /SB:220", "/SB:240 /VIA"):
+            with self.subTest(args=args):
+                m = Machine().install(args)
+                self.assertEqual(m.exit_code, 1, m.output)
+                self.assertEqual(m.pci_calls, [])
+                self.assertEqual(m.writes, [])
+                self.assertIsNone(m.emm_table)
+                self.assertEqual(m.vector(2), OLD_NMI)
+
+    def test_port_aliases_share_sixteen_port_limit(self):
+        # Overflow through /P, the four-port range, or the final SB pair.
+        for args in ("/ADL /SB:220 /SB:240 /P:300",
+                     "/SB:220 /SB:240 /P:300 /ADL",
+                     "/ADL /SB:220 /P:300 /SB:240"):
+            with self.subTest(args=args):
+                m = Machine(protected=True).install(args)
+                self.assertEqual(m.exit_code, 1, m.output)
+                self.assertIn("too many /P ports", m.output)
+                self.assertEqual(m.pci_calls, [])
+                self.assertEqual(m.writes, [])
+                self.assertIsNone(m.emm_table)
+
     def test_preflight_rejections(self):
         def bar(m, bdf, offset, value):
             struct.pack_into("<I", m.config[bdf], offset, value)

@@ -81,10 +81,10 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.9',13,10,'$'
-usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
+banner db 'PCI-OPL3 driver 0.10',13,10,'$'
+usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/ADL] [/SB:220|240|260|280] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
-      db '       PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
+      db '       PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/ADL] [/SB:220|240|260|280] [/P:hhhh ...]',13,10
       db '  Default: redirect 388h-38Bh to CH365 PCI BAR0+0..3',13,10
       db '  /EMM       Microsoft EMM386 v4.46+ I/O virtualization (default)',13,10
       db '  /VIA       VIA 686/A/B or 8231 FM trap via NMI',13,10
@@ -93,7 +93,9 @@ usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/P:hhhh ...]',13,10
       db '  /L         legacy mode: IO wait cycles only, no PCI redirect',13,10
       db '  /D:n       CH365 index (0..255); required if more than one',13,10
       db '  /W:n       IO wait cycles (0..255, default 1)',13,10
-      db '  /P:hhhh    trapped ports (maximum 16). Default: 388h, 389h, 38Ah, 38Bh',13,10,'$'
+      db '  /P:hhhh    trapped ports (maximum 16). Default: 388h, 389h, 38Ah, 38Bh',13,10
+      db '  /ADL       alias for /P:388 /P:389 /P:38A /P:38B',13,10
+      db '  /SB:2x0    alias for /P:2x0 /P:2x1 /P:2x2 /P:2x3 /P:2x8 /P:2x9',13,10,'$'
 msg_bad_arg db 'Error: invalid command line.',13,10,'$'
 msg_too_many db 'Error: too many /P ports (maximum 16).',13,10,'$'
 msg_ok_ports db 'Installed for ports: $'
@@ -133,6 +135,19 @@ have_switch:
     je parse_via
     cmp al, 'I'
     je parse_iobp
+    cmp al, 'A'
+    je parse_adl
+    cmp al, 'S'
+    jne parse_separator
+    test cl, cl
+    jz args_bad
+    mov al, byte ptr [si]
+    and al, 0DFh
+    cmp al, 'B'
+    jne args_bad
+    inc si
+    dec cl
+parse_separator:
     test cl, cl
     jz args_bad
     cmp byte ptr [si], ':'
@@ -146,6 +161,8 @@ have_colon:
 
     cmp bp, 'P'
     je parse_port
+    cmp bp, 'S'
+    je parse_sb
     cmp bp, 'W'
     je parse_number
     cmp bp, 'D'
@@ -164,6 +181,46 @@ parse_number:
     jmp value_done
 device_number:
     mov word ptr [device_index], ax
+    jmp value_done
+
+parse_adl:
+    cmp cl, 2
+    jb args_bad
+    mov ax, word ptr [si]
+    and ax, 0DFDFh
+    cmp ax, 'LD'                  ; little-endian spelling of DL
+    jne args_bad
+    add si, 2
+    sub cl, 2
+    mov ax, 0388h
+    mov dx, 4
+    call add_port_range
+    jc too_many_ports
+    jmp value_done
+
+parse_sb:
+    call parse_hex_u16
+    jc args_bad
+    cmp di, 4
+    ja args_bad
+    cmp ax, 0220h
+    je short sb_ports
+    cmp ax, 0240h
+    je short sb_ports
+    cmp ax, 0260h
+    je short sb_ports
+    cmp ax, 0280h
+    jne args_bad
+sb_ports:
+    ; Expand exactly as /P:base..base+3 /P:base+8 /P:base+9.
+    ; Mixer and DSP ports are not part of the FM aliases.
+    mov dx, 4
+    call add_port_range
+    jc too_many_ports
+    add ax, 4                    ; add_port_range leaves AX = base+4
+    mov dx, 2
+    call add_port_range
+    jc too_many_ports
     jmp value_done
 
 parse_legacy:
@@ -270,11 +327,8 @@ ports_args:
     jne args_ok
 default_ports:
     mov ax, 0388h
-default_port_loop:
-    call add_port
-    inc ax
-    cmp ax, 038Ch
-    jb short default_port_loop
+    mov dx, 4
+    call add_port_range           ; an empty list always has room
 args_ok:
     clc
     ret
@@ -331,6 +385,20 @@ add_port_done:
     pop ax
     ret
 add_port endp
+
+; Append DX consecutive ports starting at AX, using the usual deduplication.
+; DX must be nonzero. Return CF=1 if full; on success AX is past the range.
+; Preserve SI/CX (the remaining command tail) and the other add_port registers.
+add_port_range proc near
+add_port_range_next:
+    call add_port
+    jc short add_port_range_done
+    inc ax
+    dec dx
+    jnz short add_port_range_next
+add_port_range_done:
+    ret
+add_port_range endp
 
 start:
     push cs

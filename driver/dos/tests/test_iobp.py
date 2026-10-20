@@ -269,6 +269,51 @@ class IobpTests(unittest.TestCase):
             self.assertIn(("out", BASE + offset, 1, 0xAB), m.run_io(port)[0])
         self.assertLessEqual(m.resident_end - 0x10000, 656)
 
+    def test_adl_and_sb_aliases_forward_fm_and_leave_dsp_untrapped(self):
+        for mode in ("/IOBP", "/IOBP:IVT"):
+            for base in (0x220, 0x240, 0x260, 0x280):
+                for legacy in (False, True):
+                    with self.subTest(mode=mode, base=base, legacy=legacy):
+                        m = self.install(
+                            f"{mode} /W:0 {'/L' if legacy else ''} /ADL /SB:{base:X}")
+                        self.assertEqual(m.blocks(), [(0x388, 4), (base, 4), (base + 8, 2)])
+                        ports = list(range(0x388, 0x38C)) + [
+                            base + offset for offset in (0, 1, 2, 3, 8, 9)]
+                        for index, port in enumerate(ports):
+                            target = port if legacy else BASE + index
+                            m.events[port] = 0x96
+                            m.events[target] = 0x5A
+                            outputs = [("out", port, 1, 0xAB)]
+                            inputs = [("in", port, 1)]
+                            if not legacy:
+                                outputs.append(("out", target, 1, 0xAB))
+                                inputs.append(("in", target, 1))
+                                # PCI-OPL3 wires only A0/A1 to the YMF262.
+                                self.assertEqual(index & 3, port & 3)
+                            self.assertEqual(m.run_io(port), (outputs, 0x876543AB))
+                            self.assertEqual(m.run_io(port, False), (inputs, 0x8765435A))
+                        for offset in (4, 5, 6, 0xA, 0xC, 0xE, 0xF):
+                            port = base + offset
+                            m.events[port] = 0x96
+                            self.assertEqual(m.run_io(port),
+                                             ([("out", port, 1, 0xAB)], 0x876543AB))
+                            self.assertEqual(m.run_io(port, False),
+                                             ([("in", port, 1)], 0x87654396))
+                        self.assertEqual(m.old_debug_calls, 0)
+
+    def test_port_aliases_share_four_breakpoint_limit(self):
+        for mode in ("/IOBP", "/IOBP:IVT"):
+            m = self.install(f"{mode} /SB:220 /SB:240")
+            self.assertEqual(m.blocks(), [(0x220, 4), (0x228, 2), (0x240, 4), (0x248, 2)])
+            m = BreakpointMachine()
+            original = dict(m.debug), m.cr4
+            m.install(f"{mode} /ADL /SB:220 /SB:240")
+            self.assertEqual(m.exit_code, 9, m.output)
+            self.assertIn("require 5 I/O breakpoints", m.output)
+            self.assertEqual((m.debug, m.cr4), original)
+            self.assertEqual(m.special_accesses, [])
+            self.assertEqual(m.writes, [])
+
     def test_too_many_blocks_reports_count_without_side_effects(self):
         for ports, count in (([0x388, 0x38A, 0x38C, 0x389, 0x38B], 5),
                              (list(range(0x221, 0x22D)), 5),
