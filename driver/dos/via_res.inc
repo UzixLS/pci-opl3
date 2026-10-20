@@ -4,12 +4,19 @@
 VIA_COUNTER_OFFSET equ 0FCh
 VIA_COUNTER_POLLS equ 256
 
-old_int2 dd 0
-via_trap_base dw 0
-via_counter_failed db 0
-via_saved_eax dd 0
-via_saved_esp dd 0
-via_saved_ss dw 0
+; Public aliases address the copy at backend_start, not this source image.
+old_int2 equ $ - VIA_RELOC
+    dd 0
+via_trap_base equ $ - VIA_RELOC
+    dw 0
+via_counter_failed equ $ - VIA_RELOC
+    db 0
+via_saved_eax equ $ - VIA_RELOC
+    dd 0
+via_saved_esp equ $ - VIA_RELOC
+    dd 0
+via_saved_ss equ $ - VIA_RELOC
+    dw 0
 
 ; NMI is blocked by the CPU until IRET. The handler does not call BIOS/DOS,
 ; enable interrupts or execute any intermediate IRET. Thus these save slots
@@ -17,7 +24,7 @@ via_saved_ss dw 0
 ; stack only needs the CPU's six-byte real-mode interrupt frame.
 align 2
 via_stack db 128 dup (0)
-via_stack_top label byte
+via_stack_top equ $ - VIA_RELOC
 
 ; CH365's free-running byte counter advances every 128 PCI clocks (3.84 us
 ; at 33.3 MHz). A delta of TWO guarantees at least one complete tick despite
@@ -26,7 +33,8 @@ via_stack_top label byte
 ; Sample after the write, subtract modulo 256, and bound polling so a dead
 ; counter cannot lock up NMI. CF=1 on timeout. Preserves AX (including the
 ; pending data in AH) and BX; clobbers CX, DX and flags. Also used at install.
-via_counter_wait proc near
+via_counter_wait equ $ - VIA_RELOC
+via_counter_wait_image proc near
     push ax
     mov dx, word ptr cs:[bar0]
     add dx, VIA_COUNTER_OFFSET
@@ -46,9 +54,10 @@ via_counter_ready:
     clc
     pop ax
     ret
-via_counter_wait endp
+via_counter_wait_image endp
 
-via_nmi proc far
+via_nmi equ $ - VIA_RELOC
+via_nmi_image proc far
     cli
     mov dword ptr cs:[via_saved_eax], eax
     mov dword ptr cs:[via_saved_esp], esp
@@ -82,16 +91,16 @@ via_nmi proc far
     xchg al, ah                  ; AL=index, AH=data; io_wait preserves AH
     mov dx, bx
     out dx, al
-    call via_counter_wait        ; required even with /W:0: guest pause is lost
+    call via_counter_wait_image  ; required even with /W:0: guest pause is lost
     jc short via_nmi_timer_failed
-    call io_wait
+    call io_wait + VIA_RELOC
     mov al, ah
     mov dx, bx
     inc dx
     out dx, al
-    call via_counter_wait        ; also protect the next register write
+    call via_counter_wait_image  ; also protect the next register write
     jc short via_nmi_timer_failed
-    call io_wait
+    call io_wait + VIA_RELOC
     jmp short via_nmi_done
 
 via_nmi_timer_failed:
@@ -127,4 +136,4 @@ via_nmi_chain:
     mov esp, eax
     mov eax, dword ptr cs:[via_saved_eax]
     jmp dword ptr cs:[old_int2]   ; leave unrelated NMIs to the previous owner
-via_nmi endp
+via_nmi_image endp

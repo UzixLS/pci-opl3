@@ -8,9 +8,13 @@ IOBP_FRAME_AX equ 28
 IOBP_FRAME_IP equ 34
 IOBP_FRAME_CS equ 36
 
-iobp_old_int1 dd 0
-iobp_mask db 0                    ; assigned DR6 B0..B3 bits
-iobp_blocks dw 4 * 3 dup (0)
+; Public aliases address the copy at backend_start, not this source image.
+iobp_old_int1 equ $ - IOBP_RELOC
+    dd 0
+iobp_mask equ $ - IOBP_RELOC
+    db 0                         ; assigned DR6 B0..B3 bits
+iobp_blocks equ $ - IOBP_RELOC
+    dw 4 * 3 dup (0)
 
 ; #DB arrives AFTER the original I/O. Only scalar byte IN AL,DX / OUT DX,AL
 ; are supported. All configured source ports are >= 100h, so immediate-port
@@ -22,7 +26,8 @@ iobp_blocks dw 4 * 3 dup (0)
 ; monitored ports occur here (BAR0 overlap is rejected; 61h is never trapped).
 ; Including the CPU frame and io_wait's return address, 42 stack bytes are
 ; needed per invocation. DS/FS/GS/SS and the upper halves of GPRs survive.
-iobp_int1 proc far
+iobp_int1 equ $ - IOBP_RELOC
+iobp_int1_image proc far
     cli
     push es
     pushad
@@ -80,7 +85,7 @@ iobp_input:
     in al, dx
     mov byte ptr [bp+IOBP_FRAME_AX], al ; replace only AL in the saved EAX
 iobp_wait:
-    call io_wait
+    call io_wait + IOBP_RELOC
     movzx ecx, byte ptr cs:[iobp_mask]
     not ecx
     and edi, ecx
@@ -93,6 +98,6 @@ iobp_chain:
     popad
     pop es
     jmp dword ptr cs:[iobp_old_int1]
-iobp_int1 endp
+iobp_int1_image endp
 
 .386

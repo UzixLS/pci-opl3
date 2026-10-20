@@ -402,11 +402,13 @@ iobp_arm_unsafe:
 iobp_arm endp
 
 install_iobp:
-    mov word ptr [resident_limit], offset iobp_resident_end
+    mov si, offset iobp_image
+    mov cx, iobp_image_end - iobp_image
     cmp byte ptr [iobp_ivt_mode], 0
     je short iobp_check_mode
-    mov word ptr [resident_limit], offset iobp_ivt_resident_end
+    mov cx, iobp_ivt_image_end - iobp_image
 iobp_check_mode:
+    call load_backend
     smsw ax
     test al, 1
     jnz iobp_wrong_mode

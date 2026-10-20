@@ -211,7 +211,7 @@ class Machine:
             self.w(UC_X86_REG_AH, 0x87)
             self.cf(True)
 
-    def install(self, args="/VIA"):
+    def install(self, args="/VIA", flags=0x202):
         image = (DOS / "pciopl3.com").read_bytes()
         self.uc.mem_write(0x10100, image)
         tail = (" " + args).encode("ascii") if args else b""
@@ -220,7 +220,7 @@ class Machine:
         for reg in (UC_X86_REG_CS, UC_X86_REG_DS, UC_X86_REG_ES, UC_X86_REG_SS):
             self.w(reg, 0x1000)
         self.w(UC_X86_REG_SP, 0xFFFE)
-        self.w(UC_X86_REG_EFLAGS, 0x202)
+        self.w(UC_X86_REG_EFLAGS, flags)
         self.uc.emu_start(0x10100, 0x200000, count=500000)
         assert self.exit_code is not None, "driver did not terminate"
         if self.resident:
@@ -292,6 +292,18 @@ class Machine:
 
 
 class DriverTests(unittest.TestCase):
+    def test_via_image_copy_with_direction_flag_set(self):
+        # Backend loading must copy forward regardless of the incoming DF.
+        # install() poisons the discarded source image before invoking NMI.
+        m = Machine().install("/VIA", flags=0x602)
+        self.assertEqual(m.exit_code, 0, m.output)
+        self.assertLessEqual(m.resident_end - 0x10000, 688)
+        for bank in (1, 2):
+            io = m.invoke_nmi(bank)
+            port = BASE + (bank - 1) * 2
+            self.assertEqual([event for event in io if event[0] == "out"],
+                             [("out", port, 1, 0x20), ("out", port + 1, 1, 0xAB)])
+
     def assert_via_write_spacing(self, m, base=BASE):
         writes = [i for i, event in enumerate(m.io) if event[0] == "out"]
         self.assertEqual(len(writes), 2)
@@ -309,6 +321,7 @@ class DriverTests(unittest.TestCase):
                 m = Machine(bridge, revision).install()
                 self.assertEqual(m.exit_code, 0, m.output)
                 self.assertTrue(m.resident)
+                self.assertLessEqual(m.resident_end - 0x10000, 688)
                 self.assertEqual(m.config[AUDIO][0x42], 0x1D)
                 self.assertEqual(m.config[AUDIO][0x48], 0xA2)
                 self.assertEqual(m.config[CH365][4], 1)
@@ -624,6 +637,7 @@ class DriverTests(unittest.TestCase):
         m.install()
         self.assertEqual(m.exit_code, 8, m.output)
         self.assertTrue(m.resident)
+        self.assertLessEqual(m.resident_end - 0x10000, 688)
         self.assertEqual(m.vector(2)[1], 0x1000)
         self.assertEqual(m.vector(0x2F)[1], 0x1000)
         self.assertEqual(m.config[CH365][4], 1)

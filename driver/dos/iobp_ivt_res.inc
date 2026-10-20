@@ -7,11 +7,12 @@
 IOBP_IVT_STUB_SIZE equ 7
 
 align 2
-iobp_ivt_table dd 256 dup (0)
+iobp_ivt_table equ $ - IOBP_RELOC
+    dd 256 dup (0)
 
 ; Each stub saves BX and passes its physical IVT offset. Force a near jump
 ; so every stub has the same size, including the last few.
-iobp_ivt_stubs label byte
+iobp_ivt_stubs equ $ - IOBP_RELOC
 iobp_ivt_vector = 0
 rept 256
     push bx

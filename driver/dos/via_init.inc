@@ -243,14 +243,16 @@ restore_via_done:
 restore_via endp
 
 install_via:
-    mov word ptr [resident_limit], offset resident_end
+    mov si, offset via_image
+    mov cx, via_image_end - via_image
+    call load_backend
     ; PE is also set for DOS under a V86 monitor. Allow installation there;
     ; runtime NMI delivery to the DOS vector depends on the monitor.
     call prepare_via
     jc pci_install_failed
     call enable_ch365
     jc pci_install_failed
-    call via_counter_wait        ; needs CH365 I/O decoding, before hooking NMI
+    call near ptr via_counter_wait ; relocated entry, before hooking NMI
     jc via_counter_unavailable
     call hook_via_nmi
     call arm_via

@@ -218,6 +218,18 @@ class BreakpointMachine(Machine):
 
 
 class IobpTests(unittest.TestCase):
+    def test_overlapping_image_copy_with_direction_flag_set(self):
+        # IOBP's destination overlaps its source: a backward copy corrupts
+        # the image. Exercise both lengths after install() poisons freed RAM.
+        for mode, budget in (("/IOBP", 528), ("/IOBP:IVT", 3376)):
+            with self.subTest(mode=mode):
+                m = BreakpointMachine().install(mode, flags=0x602)
+                self.assertEqual(m.exit_code, 0, m.output)
+                self.assertLessEqual(m.resident_end - 0x10000, budget)
+                self.assertIn(("out", BASE, 1, 0xAB), m.run_io(0x388)[0])
+                m.events[BASE] = 0x5A
+                self.assertEqual(m.run_io(0x388, False)[1], 0x8765435A)
+
     def install(self, args="/IOBP", **kwargs):
         m = BreakpointMachine(**kwargs)
         m.install(args)
@@ -267,7 +279,7 @@ class IobpTests(unittest.TestCase):
         self.assertEqual(m.blocks(), [(0x220, 4), (0x224, 4), (0x388, 4), (0x38C, 4)])
         for offset, port in enumerate(ports):
             self.assertIn(("out", BASE + offset, 1, 0xAB), m.run_io(port)[0])
-        self.assertLessEqual(m.resident_end - 0x10000, 656)
+        self.assertLessEqual(m.resident_end - 0x10000, 528)
 
     def test_adl_and_sb_aliases_forward_fm_and_leave_dsp_untrapped(self):
         for mode in ("/IOBP", "/IOBP:IVT"):
@@ -415,7 +427,7 @@ class IobpTests(unittest.TestCase):
     def test_private_ivt_survives_chips_data_pointer(self):
         m = self.install("/IOBP:IVT")
         self.assertEqual(m.vector(1), OLD_DEBUG)
-        self.assertLessEqual(m.resident_end - 0x10000, 3872)
+        self.assertLessEqual(m.resident_end - 0x10000, 3376)
         # CC2.PAC writes a data pointer to 0000:0004 at file offsets
         # 02F3h/02F6h, then uses SD2.BIN's ordinary byte OPL I/O.
         # Execute equivalent direct IVT stores, without requiring game files.
@@ -518,6 +530,7 @@ class IobpTests(unittest.TestCase):
                 m.install("/IOBP:IVT /P:388 /P:38A")
                 self.assertEqual(m.exit_code, 8, m.output)
                 self.assertTrue(m.resident)
+                self.assertLessEqual(m.resident_end - 0x10000, 3376)
                 self.assertEqual(m.vector(1), OLD_DEBUG)
                 idtr = m.r(UC_X86_REG_IDTR)
                 self.assertGreater(idtr[1], 0x10000)
@@ -632,7 +645,7 @@ class IobpTests(unittest.TestCase):
         m.install("/IOBP /P:388 /P:38A")
         self.assertEqual(m.exit_code, 8, m.output)
         self.assertTrue(m.resident)
-        self.assertLessEqual(m.resident_end - 0x10000, 656)
+        self.assertLessEqual(m.resident_end - 0x10000, 528)
         self.assertEqual(m.vector(1)[1], 0x1000)
         self.assertEqual(m.vector(0x2F)[1], 0x1000)
         self.assertEqual(m.config[CH365][4], 1)

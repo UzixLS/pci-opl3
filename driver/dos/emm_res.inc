@@ -1,4 +1,4 @@
-; Microsoft EMM386 resident I/O backend. Include before resident_end.
+; Microsoft EMM386 resident I/O backend, kept in place at backend_start.
 ; Uses the shared bar0 and io_wait; populated by install_emm.
 emm_io_table:
     dw MAX_PORTS * 2 dup (0)

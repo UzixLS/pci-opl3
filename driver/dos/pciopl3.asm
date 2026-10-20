@@ -47,19 +47,36 @@ mux_chain:
     jmp dword ptr cs:[old_int2f]
 mux_handler endp
 
-; Keep the smallest backend first, so DOS can release the unused tail.
-; EMM386 also receives its own boundary rather than the full resident image.
+; EMM386 is already at its runtime address. The other backends are images
+; copied down to backend_start before any of their state or handlers is used.
+; Runtime data/entry aliases subtract the image's RELOC distance; internal
+; relative branches need no adjustment. Calls out to io_wait add RELOC to
+; their assembly-time target so they reach the shared helper after copying.
+backend_start label byte
 include emm_res.inc
 emm_resident_end label byte
+
+; Keep relocation distances even so ALIGN 2 within an image also holds at
+; runtime. Copying down may overlap the source, so load_backend copies forward.
+if (($ - backend_start) and 1)
+    db 0
+endif
+iobp_image label byte
+IOBP_RELOC equ iobp_image - backend_start
 include iobp_res.inc
-iobp_resident_end label byte
-include via_res.inc
+iobp_image_end label byte
 
-resident_end label byte
-
-; Optional private real-mode IDT is larger than the other backends.
+; The optional IVT is contiguous with IOBP and uses the same relocation.
 include iobp_ivt_res.inc
-iobp_ivt_resident_end label byte
+iobp_ivt_image_end label byte
+
+if (($ - backend_start) and 1)
+    db 0
+endif
+via_image label byte
+VIA_RELOC equ via_image - backend_start
+include via_res.inc
+via_image_end label byte
 
 ; Nonresident helpers and backend setup.
 include util.inc
@@ -67,6 +84,23 @@ include pci_ch365.inc
 include emm_init.inc
 include via_init.inc
 include iobp_init.inc
+
+; DS:SI = selected image, CX = its length. Called before installing hooks,
+; probing debug registers or filling backend state. Only the copied image
+; and shared prefix survive AH=31h, including an unsafe installation rollback.
+load_backend proc near
+    pushf
+    push es
+    push ds
+    pop es
+    mov di, offset backend_start
+    cld
+    rep movsb
+    mov word ptr [resident_limit], di
+    pop es
+    popf
+    ret
+load_backend endp
 
 legacy_mode db 0
 emm_mode db 0                    ; explicit /EMM, for backend conflict checks
@@ -81,7 +115,7 @@ port_min dw 0FFFFh
 port_max dw 0
 port_list dw MAX_PORTS dup (0)
 
-banner db 'PCI-OPL3 driver 0.10',13,10,'$'
+banner db 'PCI-OPL3 driver 0.11',13,10,'$'
 usage db 'Usage: PCIOPL3 [/EMM] [/L | /D:n] [/W:n] [/ADL] [/SB:220|240|260|280] [/P:hhhh ...]',13,10
       db '       PCIOPL3 /VIA [/D:n] [/W:n]',13,10
       db '       PCIOPL3 /IOBP[:IVT] [/L | /D:n] [/W:n] [/ADL] [/SB:220|240|260|280] [/P:hhhh ...]',13,10
