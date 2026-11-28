@@ -33,9 +33,9 @@ Select AdLib or OPL3 music in the game. Sound Blaster digital sound effects requ
 ### Navigation
 
 * [pcb/rev.B](pcb/rev.B) - KiCad project
-* [release/pcb.rev.B.pdf](release/pcb.rev.B.pdf) - Rev.B board documentation
-* [release/bom_interactive.rev.B.html](release/bom_interactive.rev.B.html) - interactive BOM
-* [release/gerber.rev.B.zip](release/gerber.rev.B.zip) - fabrication files
+* [release/pcb.rev.B.pdf](https://uzixls.github.io/pci-opl3/release/pcb.rev.B.pdf) - Rev.B board documentation
+* [release/bom_interactive.rev.B.html](https://uzixls.github.io/pci-opl3/release/bom_interactive.rev.B.html) - interactive BOM
+* [release/gerber.rev.B.zip](https://uzixls.github.io/pci-opl3/release/gerber.rev.B.zip) - fabrication files
 * [atf-firmware](atf-firmware) - ATF16V8B source and JEDEC file
 
 ### Changelog & current status
