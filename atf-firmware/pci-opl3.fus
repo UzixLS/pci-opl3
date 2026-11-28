@@ -10,19 +10,19 @@ Pin 19 = NC           XOR = 0   AC1 = 0
   6  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
   7  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
 
-Pin 18 = FMCS         XOR = 0   AC1 = 0
-  8  -x-x ---- -x-- x--- -x-- -x-- -x-- x--x
-  9  -xx- -x-- -x-- x--- -x-- -x-- -x-- x--x
- 10  -x-x ---- -x-- -x-- x--- -x-- -x-- x-x-
- 11  -xx- -x-- -x-- -x-- x--- -x-- -x-- x-x-
- 12  -xx- ---- -x-- -x-- -x-- x--- x--- x---
- 13  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
+Pin 18 = FMCS         XOR = 0   AC1 = 1
+  8  ---- ---- ---- ---- ---- ---- ---- ----
+  9  -x-x ---- -x-- x--- -x-- -x-- -x-- x--x
+ 10  -xx- -x-- -x-- x--- -x-- -x-- -x-- x--x
+ 11  -x-x ---- -x-- -x-- x--- -x-- -x-- x-x-
+ 12  -xx- -x-- -x-- -x-- x--- -x-- -x-- x-x-
+ 13  -xx- ---- -x-- -x-- -x-- x--- x--- x---
  14  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  15  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
 
-Pin 17 = LED          XOR = 1   AC1 = 0
- 16  ---- ---- --x- ---- ---- ---- ---- ----
- 17  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
+Pin 17 = LED          XOR = 1   AC1 = 1
+ 16  ---- ---- ---- ---- ---- ---- ---- ----
+ 17  ---- ---- ---- --x- ---- ---- ---- ----
  18  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  19  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  20  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
@@ -30,7 +30,7 @@ Pin 17 = LED          XOR = 1   AC1 = 0
  22  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  23  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
 
-Pin 16 = NC           XOR = 0   AC1 = 0
+Pin 16 = IOPWR        XOR = 0   AC1 = 1
  24  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  25  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  26  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
@@ -60,21 +60,21 @@ Pin 14 = NC           XOR = 0   AC1 = 0
  46  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  47  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
 
-Pin 13 = NC           XOR = 0   AC1 = 0
- 48  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
- 49  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
- 50  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
- 51  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
+Pin 13 = HIT220       XOR = 0   AC1 = 1
+ 48  ---- ---- ---- ---- ---- ---- ---- ----
+ 49  -x-x ---- -x-- x--- -x-- -x-- -x-- x---
+ 50  -xx- -x-- -x-- x--- -x-- -x-- -x-- x---
+ 51  -xx- ---- -x-- -x-- -x-- x--- x--- x---
  52  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  53  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  54  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  55  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
 
-Pin 12 = NC           XOR = 0   AC1 = 0
- 56  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
- 57  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
- 58  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
- 59  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
+Pin 12 = HIT240       XOR = 0   AC1 = 1
+ 56  ---- ---- ---- ---- ---- ---- ---- ----
+ 57  -x-x ---- -x-- -x-- x--- -x-- -x-- x---
+ 58  -xx- -x-- -x-- -x-- x--- -x-- -x-- x---
+ 59  -xx- ---- -x-- -x-- -x-- x--- x--- x---
  60  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  61  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx
  62  xxxx xxxx xxxx xxxx xxxx xxxx xxxx xxxx

@@ -32,12 +32,13 @@ Select AdLib or OPL3 music in the game. Sound Blaster digital sound effects requ
 
 ### Navigation
 
-* [pcb/rev.A](pcb/rev.A) - KiCad project
-* [release/pcb.rev.A.pdf](release/pcb.rev.A.pdf) - Rev.A board documentation
-* [release/bom_interactive.rev.A.html](release/bom_interactive.rev.A.html) - interactive BOM
-* [release/gerber.rev.A.zip](release/gerber.rev.A.zip) - fabrication files
+* [pcb/rev.B](pcb/rev.B) - KiCad project
+* [release/pcb.rev.B.pdf](release/pcb.rev.B.pdf) - Rev.B board documentation
+* [release/bom_interactive.rev.B.html](release/bom_interactive.rev.B.html) - interactive BOM
+* [release/gerber.rev.B.zip](release/gerber.rev.B.zip) - fabrication files
 * [atf-firmware](atf-firmware) - ATF16V8B source and JEDEC file
 
 ### Changelog & current status
 
 * Rev.A - initial release.
+* Rev.B - reworked FM port decoding and added a 3.5mm audio jack.

@@ -1,7 +1,7 @@
 GAL16V8
 PCI-OPL3
 A3 A2 A1 A4 A5 A6 A7 A8 A9 GND
-PORT240 NC NC NC NC NC LED FMCS NC VCC
+PORT240 HIT240 HIT220 NC NC IOPWR LED FMCS NC VCC
 
 /FMCS =
          A9 * /A8 * /A7 * /A6 *  A5 * /A4 * /A3 * /A2       * /PORT240
@@ -10,7 +10,17 @@ PORT240 NC NC NC NC NC LED FMCS NC VCC
        + A9 * /A8 * /A7 *  A6 * /A5 * /A4 *  A3 * /A2 * /A1 *  PORT240
        + A9 *  A8 *  A7 * /A6 * /A5 * /A4 *  A3 * /A2
 
-LED = FMCS
+/HIT220 =
+         A9 * /A8 * /A7 * /A6 *  A5 * /A4 * /A3 * /A2
+       + A9 * /A8 * /A7 * /A6 *  A5 * /A4 *  A3 * /A2 * /A1
+       + A9 *  A8 *  A7 * /A6 * /A5 * /A4 *  A3 * /A2
+
+/HIT240 =
+         A9 * /A8 * /A7 *  A6 * /A5 * /A4 * /A3 * /A2
+       + A9 * /A8 * /A7 *  A6 * /A5 * /A4 *  A3 * /A2 * /A1
+       + A9 *  A8 *  A7 * /A6 * /A5 * /A4 *  A3 * /A2
+
+LED = IOPWR
 
 DESCRIPTION
      9 8 7 6 5 4 3 2 1 0
@@ -19,3 +29,6 @@ DESCRIPTION
 240h 1 0 0 1 0 0 0 0 x x
 248h 1 0 0 1 0 0 1 0 0 x
 388h 1 1 1 0 0 0 1 0 x x
+
+FMCS and PORT240 is used only for rev.A PCB
+HIT220, HIT240 and IOPWR is used only for rev.B PCB
